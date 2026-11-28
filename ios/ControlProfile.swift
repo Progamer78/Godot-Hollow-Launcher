@@ -105,7 +105,7 @@ struct ControlProfile: Codable, Equatable {
     var highContrast: Bool?
     var haptics: Bool?
 
-    static let presetNames = ["Platformer", "RPG - WASD", "Analog gamepad", "Visual novel", "Mouse / trackpad"]
+    static let presetNames = ["Platformer", "RPG - WASD", "Analog gamepad", "Visual novel", "Mouse / trackpad", "3D - WASD + camera", "3D - Analog + camera", "Touch / physical controller"]
     mutating func setMouseEnabled(_ enabled: Bool) {
         mouseEnabled = enabled
         if enabled {
@@ -129,6 +129,15 @@ struct ControlProfile: Codable, Equatable {
         } else if name == "Mouse / trackpad" {
             value.mouseEnabled = true
             value.buttons = [ControlButton(label: "Left", key: "Mouse Left", x: 0.82, y: 0.86), ControlButton(label: "Right", key: "Mouse Right", x: 0.95, y: 0.86), ControlButton(label: "Back", key: "Escape", x: 0.1, y: 0.86)]
+        } else if name.hasPrefix("3D -") {
+            var stick = JoystickControl(); stick.x = 0.17; stick.y = 0.76
+            stick.up = "W"; stick.down = "S"; stick.left = "A"; stick.right = "D"
+            if name == "3D - Analog + camera" { stick.output = "gamepad" }
+            value.joystick = stick; value.mouseEnabled = true; value.mouseMode = "trackpad"
+            var gestures = TouchGestures(); gestures.cameraLook = "right"; gestures.cameraButton = "none"; value.gestures = gestures
+            value.buttons = [ControlButton(label: "Jump", key: name == "3D - Analog + camera" ? "Pad A" : "Space", x: 0.88, y: 0.82), ControlButton(label: "Use", key: name == "3D - Analog + camera" ? "Pad X" : "E", x: 0.88, y: 0.61), ControlButton(label: "Menu", key: "Escape", x: 0.10, y: 0.13)]
+        } else if name == "Touch / physical controller" {
+            value.buttons = []; value.joystick = nil; value.mouseEnabled = false
         }
         return value
     }

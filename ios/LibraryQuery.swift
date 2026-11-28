@@ -20,7 +20,8 @@ enum LibraryQuery {
                 let a = left.lastPlayed ?? .distantPast, b = right.lastPlayed ?? .distantPast
                 if a != b { return a > b }
             case .size:
-                if left.pack.byteCount != right.pack.byteCount { return left.pack.byteCount > right.pack.byteCount }
+                let a = left.isOffloaded ? 0 : left.pack.byteCount, b = right.isOffloaded ? 0 : right.pack.byteCount
+                if a != b { return a > b }
             case .name: break
             }
             let order = left.displayName.localizedStandardCompare(right.displayName)

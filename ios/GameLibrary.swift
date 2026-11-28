@@ -12,6 +12,8 @@ struct Game: Codable, Identifiable {
     var extraKeys = "Space,Shift"
     // Optional fields preserve manifests written by the first installed player.
     var controlProfile: ControlProfile?
+    var offloaded: Bool?
+    var isOffloaded: Bool { offloaded == true }
     var allowNativeFallback: Bool?
     var orientation: String?
     var favorite: Bool?
@@ -109,6 +111,7 @@ final class GameLibrary: ObservableObject {
                     notice = "Your library index was recovered from its previous copy. Game and save files were kept. Your latest library edits may need to be repeated."
                 }
             }
+            try recoverOffloads()
         } catch {
             manifestUsable = false
             self.error = "Cannot load game library: \(error.localizedDescription). Library changes are disabled to preserve existing files."
@@ -172,6 +175,52 @@ final class GameLibrary: ObservableObject {
         // The manifest backup must not resurrect a deliberately removed game.
         try? JSONEncoder().encode(games).write(to: manifestBackup, options: .atomic)
         DispatchQueue.global(qos: .utility).async { try? self.files.removeItem(at: staging) }
+    }
+
+    // Move files out of the way before committing metadata. A failed manifest
+    // write puts them back; saves, backups, keys and settings are never moved.
+    func offload(_ game: Game, removeCompanions: Bool = false) {
+        guard !importing, pendingImport == nil, var current = games.first(where: { $0.id == game.id }) else { return }
+        let staging = root.appendingPathComponent("offload-\(UUID().uuidString)")
+        var moved: [(URL, URL)] = []
+        do {
+            guard manifestUsable else { throw PackError.invalid("Recover the library before offloading games.") }
+            try files.createDirectory(at: staging, withIntermediateDirectories: true)
+            try JSONEncoder().encode(OffloadPlan(game: game.id, companions: removeCompanions)).write(to: staging.appendingPathComponent("plan.json"), options: .atomic)
+            let selected = removeCompanions ? [packURL(current), gameFilesURL(current)] : [packURL(current)]
+            for (index, original) in selected.enumerated() where files.fileExists(atPath: original.path) {
+                let target = staging.appendingPathComponent(String(index))
+                try files.moveItem(at: original, to: target); moved.append((original, target))
+            }
+            current.offloaded = true
+            try persist(games.map { $0.id == current.id ? current : $0 })
+        } catch {
+            for (original, target) in moved.reversed() { try? files.moveItem(at: target, to: original) }
+            self.error = "Could not offload the game: \(error.localizedDescription)"; return
+        }
+        notice = "\(current.displayName) was offloaded. Saves, backups and settings are kept. Reinstall from its game page."
+        DispatchQueue.global(qos: .utility).async { try? self.files.removeItem(at: staging) }
+    }
+
+    private func recoverOffloads() throws {
+        for folder in try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) where folder.lastPathComponent.hasPrefix("offload-") {
+            guard let properties = try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]), properties.isSymbolicLink != true,
+                  let data = try? Data(contentsOf: folder.appendingPathComponent("plan.json")),
+                  let plan = try? JSONDecoder().decode(OffloadPlan.self, from: data),
+                  let game = games.first(where: { $0.id == plan.game }) else { continue }
+            if !game.isOffloaded {
+                let targets = plan.companions ? [packURL(game), gameFilesURL(game)] : [packURL(game)]
+                for (index, target) in targets.enumerated() {
+                    let staged = folder.appendingPathComponent(String(index))
+                    if files.fileExists(atPath: staged.path) {
+                        guard !files.fileExists(atPath: target.path) else { throw PackError.invalid("An interrupted offload has conflicting files. They were preserved for recovery.") }
+                        try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try files.moveItem(at: staged, to: target)
+                    }
+                }
+            }
+            DispatchQueue.global(qos: .utility).async { try? self.files.removeItem(at: folder) }
+        }
     }
 
     func importPack(_ source: URL, companion: URL? = nil, replacing existing: Game? = nil, engineHint: UInt32? = nil) {
@@ -252,12 +301,14 @@ final class GameLibrary: ObservableObject {
             if current.pack.major != info.major { game.runtime = "automatic"; game.renderer = "project" }
         } else { game = Game(id: UUID(), name: name, pack: info) }
         game.pack = info
+        game.offloaded = nil
         game.importNote = note
         try self.files.createDirectory(at: self.directory(game.id), withIntermediateDirectories: true)
         let destination = self.packURL(game)
         let backup = self.directory(game.id).appendingPathComponent("previous.pck")
         let previousKey = try existing.flatMap { try scriptKey($0) }
-        if existing != nil {
+        let hadPack = self.files.fileExists(atPath: destination.path)
+        if existing != nil && hadPack {
             // Atomic replacement leaves the old pack intact on a failed copy.
             if self.files.fileExists(atPath: backup.path) { try self.files.removeItem(at: backup) }
             _ = try self.files.replaceItemAt(destination, withItemAt: staging, backupItemName: "previous.pck", options: .withoutDeletingBackupItem)
@@ -271,10 +322,12 @@ final class GameLibrary: ObservableObject {
             }
         } catch {
             try? storeKey(previousKey, game: game)
-            if existing != nil, self.files.fileExists(atPath: backup.path) {
+            if existing != nil && hadPack, self.files.fileExists(atPath: backup.path) {
                 _ = try? self.files.replaceItemAt(destination, withItemAt: backup)
             } else if existing == nil {
                 try? self.files.removeItem(at: self.directory(game.id))
+            } else {
+                try? self.files.removeItem(at: destination)
             }
             throw error
         }
@@ -309,7 +362,10 @@ final class GameLibrary: ObservableObject {
         }
     }
 
-    func prepare(_ game: Game) throws {
+    func prepare(_ game: Game, backupBeforeLaunch: Bool = true) throws {
+        guard !game.isOffloaded, files.fileExists(atPath: packURL(game).path) else {
+            throw PackError.invalid("The game data is not installed. Use Reinstall / Replace Game on this game's page. Your saves and settings are still available.")
+        }
         // Reinspect the private copy immediately before native initialization.
         let info = try ExecutableImport.inspect(packURL(game), key: scriptKey(game), externalFiles: gameFilesURL(game))
         var checked = game
@@ -317,7 +373,10 @@ final class GameLibrary: ObservableObject {
         if let reason = RuntimeSelection.problem(for: checked) { throw PackError.invalid(reason) }
         try files.createDirectory(at: gameFilesURL(game), withIntermediateDirectories: true)
         try files.createDirectory(at: saveURL(game), withIntermediateDirectories: true)
-        _ = try vault.automaticBackup(game.id, event: "launch")
+        if backupBeforeLaunch {
+            do { _ = try vault.automaticBackup(game.id, event: "launch") }
+            catch { throw LaunchPreparationError.backup(error.localizedDescription) }
+        }
     }
 
     func importGameFiles(_ source: URL, for game: Game, folder: Bool) {
@@ -388,6 +447,11 @@ final class GameLibrary: ObservableObject {
 }
 
 struct LaunchJournal: Codable { let status: String; let date: Date }
+enum LaunchPreparationError: LocalizedError {
+    case backup(String)
+    var errorDescription: String? { if case .backup(let message) = self { return message }; return nil }
+}
+struct OffloadPlan: Codable { let game: UUID; let companions: Bool }
 struct ImportCandidate: Identifiable {
     let id = UUID()
     let game: Game

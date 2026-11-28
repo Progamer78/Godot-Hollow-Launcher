@@ -12,7 +12,12 @@ struct SaveManager: View {
     let game: Game
     @EnvironmentObject private var library: GameLibrary
     @State private var snapshots: [SaveSnapshot] = []
-    @State private var files: [String] = []
+    @State private var files: [SaveFileEntry] = []
+    @State private var fileQuery = ""
+    @State private var filePage = 0
+    @State private var fileError: String?
+    @State private var backupError: String?
+    @State private var fileInfo: SaveFileEntry?
     @State private var status = ""
     @State private var busy = false
     @State private var importing = false
@@ -21,6 +26,7 @@ struct SaveManager: View {
     @State private var requestedAction: SaveAction?
     @State private var editingFile: EditableSave?
     @State private var policy = BackupPolicy()
+    private var matchingFiles: [SaveFileEntry] { files.filter { fileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(fileQuery) } }
     var body: some View {
         List {
             Section(header: Text("Protect your progress"), footer: Text("Restore/import is available before Play. Saves are backed up according to your settings below. Manual backups stay until you delete them.")) {
@@ -47,7 +53,8 @@ struct SaveManager: View {
                 Button("Apply Limits to Existing Automatic Backups") { work { try library.vault.pruneAutomatic(game.id) } }
             }.disabled(busy)
             Section(header: Text("Backups")) {
-                if snapshots.isEmpty { Text("No backups yet. Create one here, or play a game to create an automatic backup.").font(.subheadline).foregroundColor(.secondary) }
+                if let backupError = backupError { Text("Could not read backups: \(backupError)").font(.caption).foregroundColor(.orange) }
+                else if snapshots.isEmpty { Text("No backups yet. Create one here, or play a game to create an automatic backup.").font(.subheadline).foregroundColor(.secondary) }
                 ForEach(snapshots) { snapshot in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(snapshot.label)
@@ -60,14 +67,27 @@ struct SaveManager: View {
                     }
                 }
             }.disabled(busy)
-            Section(header: Text("Browse & edit saves"), footer: Text("UTF-8 JSON, CFG, INI, TXT and CSV files up to 256 KB can be edited before Play. A backup is created before each edit. Binary or encrypted saves remain read-only.")) {
-                if files.isEmpty { Text("No editable text saves yet. Save your progress inside the game first.").foregroundColor(.secondary).font(.subheadline) }
-                ForEach(files, id: \.self) { name in
-                    Button {
-                        do { editingFile = EditableSave(name: name, text: try library.vault.preview(game.id, name: name)) }
-                        catch { status = error.localizedDescription }
-                    } label: { Label(name, systemImage: "doc.text").font(.subheadline) }
+            Section(header: Text("All saved files"), footer: Text("Binary, encrypted and large saves are listed too, but remain read-only. UTF-8 JSON, CFG, INI, TXT and CSV up to 256 KB can be edited before Play, with a backup. Diagnostic logs and shader caches are excluded.")) {
+                if let fileError = fileError { Text("Could not read saves: \(fileError)").foregroundColor(.orange) }
+                else if files.isEmpty { Text("No saved files were found in this game's user folder. Some games store progress beside their assets; check Game Files & Companion Folders too.").foregroundColor(.secondary).font(.subheadline) }
+                if !files.isEmpty {
+                    TextField("Filter saved filenames", text: $fileQuery).autocapitalization(.none).disableAutocorrection(true).onChange(of: fileQuery) { _ in filePage = 0 }
+                    Text("\(matchingFiles.count) saved files").font(.caption)
                 }
+                ForEach(Array(matchingFiles.dropFirst(filePage * 100).prefix(100))) { entry in
+                    Button {
+                        if entry.editable {
+                            do { editingFile = EditableSave(name: entry.name, text: try library.vault.preview(game.id, name: entry.name)) }
+                            catch { status = error.localizedDescription; fileInfo = entry }
+                        } else { fileInfo = entry }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(entry.name).font(.subheadline)
+                            Text("\(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file)) · \(entry.detail)").font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                }
+                if matchingFiles.count > 100 { HStack { Button("Previous") { filePage -= 1 }.disabled(filePage == 0); Spacer(); Text("Page \(filePage + 1)").font(.caption); Spacer(); Button("Next") { filePage += 1 }.disabled((filePage + 1) * 100 >= matchingFiles.count) }.buttonStyle(BorderlessButtonStyle()) }
             }.disabled(busy)
         }.navigationTitle("Saves & Backups")
         .onAppear { policy = library.vault.policy(game.id); reload() }
@@ -100,6 +120,17 @@ struct SaveManager: View {
         }
         .sheet(isPresented: $sharing, onDismiss: { if let file = shared { try? FileManager.default.removeItem(at: file) }; shared = nil }) { if let file = shared { ShareFiles(items: [file]) } }
         .sheet(item: $editingFile, onDismiss: reload) { file in SaveTextEditor(game: game, file: file) }
+        .sheet(item: $fileInfo) { entry in
+            NavigationView {
+                Form {
+                    Text(entry.name).textSelection(.enabled)
+                    Text(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file))
+                    Text(entry.link ? "This is a symbolic link. Hollow lists it without following it. Backups refuse links to avoid copying unrelated files. The backup error identifies the name, so you can inspect it in Files." : "This file exists, but its format or size cannot be edited here. The game may use a binary or encrypted save format. Ordinary saved files are preserved unchanged by backups and ZIP export.")
+                    Text("Files → Godot Hollow Launcher → GodotPlayerSaves → \(game.id.uuidString)").font(.caption).textSelection(.enabled)
+                    if !status.isEmpty && status != "Ready" { Text(status).font(.caption).foregroundColor(.orange) }
+                }.navigationTitle("Save File Info").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { fileInfo = nil } } }
+            }.navigationViewStyle(StackNavigationViewStyle())
+        }
     }
     private func reload() {
         work {}
@@ -107,18 +138,16 @@ struct SaveManager: View {
     private func work(_ operation: @escaping () throws -> Void) {
         guard !busy else { return }; busy = true; status = "Working..."
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () -> ([SaveSnapshot], [String]) in
-                try operation()
-                let snapshots = try library.vault.snapshots(game.id)
-                let files = try SafeFiles.children(library.saveURL(game)).filter { $0.2 <= 256 * 1024 }.map { $0.1 }.filter { ["json", "cfg", "ini", "txt", "csv"].contains(($0 as NSString).pathExtension.lowercased()) }.sorted()
-                return (snapshots, files)
-            }
+            let result = Result { try operation() }
+            let snapshotResult = Result { try library.vault.snapshots(game.id) }
+            let fileResult = Result { try library.vault.browse(game.id) }
             DispatchQueue.main.async {
                 busy = false
-                switch result {
-                case .success(let contents): snapshots = contents.0; files = contents.1; status = "Ready"
-                case .failure(let error): status = error.localizedDescription; library.error = error.localizedDescription
-                }
+                status = "Ready"; fileError = nil; backupError = nil
+                do { snapshots = try snapshotResult.get() } catch { backupError = error.localizedDescription }
+                do { files = try fileResult.get(); filePage = min(filePage, max(0, (matchingFiles.count - 1) / 100)) }
+                catch { fileError = error.localizedDescription }
+                if case .failure(let error) = result { status = error.localizedDescription }
             }
         }
     }
@@ -152,6 +181,7 @@ private struct SaveTextEditor: View {
     @State private var message = ""
     @State private var error: String?
     @State private var discarding = false
+    @State private var showingFields = false
     init(game: Game, file: EditableSave) {
         self.game = game; self.file = file
         _text = State(initialValue: file.text); _original = State(initialValue: file.text)
@@ -162,7 +192,12 @@ private struct SaveTextEditor: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("A backup is created before saving", systemImage: "shield.lefthalf.filled").font(.subheadline)
                     Text("JSON syntax is checked. Other formats keep the text you enter; the game decides which values it accepts.").font(.caption).foregroundColor(.secondary)
-                    if file.name.lowercased().hasSuffix(".json") { Button("Format JSON") { formatJSON() }.font(.subheadline) }
+                    if file.name.lowercased().hasSuffix(".json") {
+                        HStack {
+                            Button("Browse & Edit Fields") { showingFields = true }
+                            Spacer(); Button("Format JSON") { formatJSON() }
+                        }.font(.subheadline)
+                    }
                     if !message.isEmpty { Text(message).font(.caption).foregroundColor(HollowStyle.accent) }
                 }.padding()
                 Divider()
@@ -174,6 +209,7 @@ private struct SaveTextEditor: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Save", action: save).disabled(saving || text == original) }
             }
         }.navigationViewStyle(StackNavigationViewStyle()).interactiveDismissDisabled(saving || text != original)
+        .sheet(isPresented: $showingFields) { JSONSaveFieldsEditor(text: $text) }
         .alert(isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Alert(title: Text("Couldn't save this file"), message: Text(error ?? ""), dismissButton: .default(Text("OK"))) }
         .confirmationDialog("Discard unsaved changes?", isPresented: $discarding, titleVisibility: .visible) {
             Button("Discard Changes", role: .destructive) { presentation.wrappedValue.dismiss() }
@@ -235,10 +271,21 @@ struct StorageManager: View {
     @EnvironmentObject private var library: GameLibrary
     @State private var summary = ""
     @State private var busy = false
+    @State private var confirmingOffload = false
+    @State private var keepCompanions = true
+    private var current: Game { library.games.first { $0.id == game.id } ?? game }
     var body: some View {
         List {
             if busy { ProgressView("Checking storage…") }
             Text(summary)
+            Section(header: Text("Free space, keep your progress")) {
+                if current.isOffloaded { Label("Game pack offloaded", systemImage: "icloud.and.arrow.down") }
+                else {
+                    Toggle("Keep companion files and mods", isOn: $keepCompanions)
+                    Text("Offloading removes the imported game pack but keeps its library entry, saves, backups, pins and control settings. Keep companion files if you added maps, mods or files you do not have elsewhere. Reinstall from the game page using your original download.").font(.caption)
+                    Button("Offload Game…", role: .destructive) { confirmingOffload = true }.disabled(busy || library.importing || library.readOnly)
+                }
+            }
             Button("Clear Rebuildable Shader Cache") {
                 busy = true
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -260,6 +307,11 @@ struct StorageManager: View {
             .disabled(busy)
             Text("Game assets and saves are retained. Shader caches rebuild when the game starts.").font(.caption)
         }.navigationTitle("Storage").onAppear { reload() }
+        .confirmationDialog("Offload \(current.displayName)?", isPresented: $confirmingOffload, titleVisibility: .visible) {
+            Button(keepCompanions ? "Remove Game Pack, Keep Progress" : "Remove Game Pack & Companion Files", role: .destructive) {
+                library.offload(current, removeCompanions: !keepCompanions); reload()
+            }
+        } message: { Text(keepCompanions ? "Your saves, backups, settings and companion files stay on this device. You need the original game download to reinstall." : "Companion folders and mods will also be removed. Saves and settings are kept. Make sure you have another copy of your companion files.") }
     }
     private func reload() {
         busy = true
@@ -267,7 +319,10 @@ struct StorageManager: View {
           do {
             let saves = try SafeFiles.children(library.saveURL(game)).reduce(Int64(0)) { $0 + $1.2 }
             let backups = try library.vault.snapshots(game.id).reduce(Int64(0)) { $0 + $1.bytes }
-            let result = "Game: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: game.pack.byteCount), countStyle: .file))\nSaves and caches: \(ByteCountFormatter.string(fromByteCount: saves, countStyle: .file))\nBackups: \(ByteCountFormatter.string(fromByteCount: backups, countStyle: .file))"
+            let packBytes = ((try? FileManager.default.attributesOfItem(atPath: library.packURL(game).path)[.size]) as? NSNumber)?.int64Value ?? 0
+            let companions = try? SafeFiles.children(library.gameFilesURL(game)).reduce(Int64(0)) { $0 + $1.2 }
+            let companionSize = companions.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Could not measure"
+            let result = "Installed game pack: \(ByteCountFormatter.string(fromByteCount: packBytes, countStyle: .file))\nCompanion files: \(companionSize)\nSaves and caches: \(ByteCountFormatter.string(fromByteCount: saves, countStyle: .file))\nBackups: \(ByteCountFormatter.string(fromByteCount: backups, countStyle: .file))"
             DispatchQueue.main.async { summary = result; busy = false }
           } catch { DispatchQueue.main.async { summary = error.localizedDescription; busy = false } }
         }

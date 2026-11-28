@@ -47,7 +47,7 @@ struct HollowGameRow: View {
                     if game.favorite == true { Image(systemName: "star.fill").font(.caption).foregroundColor(.orange).accessibilityLabel("Favorite") }
                 }
                 if let collection = game.collection, !collection.isEmpty { Text(collection).font(.caption).foregroundColor(.secondary) }
-                Text("Godot \(game.pack.major) · \(ByteCountFormatter.string(fromByteCount: Int64(clamping: game.pack.byteCount), countStyle: .file))")
+                Text(game.isOffloaded ? "Offloaded · saves kept · Godot \(game.pack.major)" : "Godot \(game.pack.major) · \(ByteCountFormatter.string(fromByteCount: Int64(clamping: game.pack.byteCount), countStyle: .file))")
                     .font(.caption).foregroundColor(.secondary)
             }.padding(.vertical, 6)
         }.accessibilityElement(children: .combine)
@@ -77,6 +77,7 @@ struct HollowHelp: View {
     @AppStorage("hollowHUDCorner") private var hudCorner = "topLeft"
     @AppStorage("hollowPinnedMonitor") private var pinnedMonitor = false
     @AppStorage("hollowHideHomeIndicator") private var hideHomeIndicator = true
+    @State private var gettingStarted = false
     var body: some View {
         NavigationView {
             List {
@@ -98,17 +99,18 @@ struct HollowHelp: View {
                     Text("Large imports also keep the screen awake while Hollow is open.").font(.caption).foregroundColor(.secondary)
                 }
                 Section(header: Text("Getting started")) {
+                    Button("Open Welcome Guide") { gettingStarted = true }
                     tip("1. Bring a game", "Use Import Game to choose a complete PCK, ZIP, Godot APK or an EXE containing game data. Downloads must finish in Files before importing.", icon: "square.and.arrow.down")
                     tip("2. Make it yours", "Open a game to choose controls, orientation and controller bindings. These settings save separately for every game.", icon: "slider.horizontal.3")
                     tip("3. Play", "Tap Play. During a game, the small ⋯ button opens controls, keyboard, mouse and game tools. Drag it out of the way.", icon: "play.fill")
                 }
                 Section(header: Text("Import help")) {
-                    tip("Encrypted Godot 3 games", "Choose the original Windows x64 EXE and PCK together, or a ZIP containing both. Hollow checks the EXEs inside that ZIP automatically. Only recognized runtime layouts are supported.", icon: "lock.open")
+                    tip("Encrypted games", "Choose the original Windows x64 EXE and PCK together, or the complete game ZIP. Hollow checks recognized Godot 3 and 4 runtimes in that ZIP automatically.", icon: "lock.open")
                     tip("Android packages", "Godot APK assets can be imported, but Android plugins cannot run on iOS. Change the APK engine hint only if automatic detection asks you to.", icon: "shippingbox")
-                    tip("What can run?", "The bundled engines are Godot 3.6.3 and 4.7.2. Complete GDScript games are the best candidates. .NET, required native plugins, unsupported encryption and missing assets can prevent play.", icon: "checkmark.circle")
+                    tip("What can run?", "The bundled engines are Godot 3.6.3 and 4.7.2, with a managed interpreter for compatible Godot 4 C# games. Desktop-only native plugins, unsupported encryption and missing assets can prevent play. Importing successfully does not guarantee gameplay compatibility.", icon: "checkmark.circle")
                 }
                 Section(header: Text("Progress & troubleshooting")) {
-                    tip("Back up your progress", "Open a game → Saves & Backups. Saves are backed up before launch, replacement and restore. Export a ZIP before deleting a game or removing the app. Backups contain saved files, not an exact-frame save state.", icon: "externaldrive.badge.checkmark")
+                    tip("Back up your progress", "Open a game → Saves & Backups to configure automatic backups or export a ZIP. Restore and file editing require a protective backup. Offloading keeps progress; deleting the game or removing the app removes its local data. Backups contain saved files, not an exact-frame save state.", icon: "externaldrive.badge.checkmark")
                     tip("Switching games", "One game runs per app session. Close Hollow from the app switcher and reopen it to return to your library.", icon: "arrow.triangle.2.circlepath")
                     tip("A game won't start?", "Try Safe Launch from the game page. If it still fails, export a support report from that page. It includes selected diagnostics; review it before sharing.", icon: "lifepreserver")
                 }
@@ -123,6 +125,7 @@ struct HollowHelp: View {
             }.listStyle(InsetGroupedListStyle()).navigationTitle("Settings & Help")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { presentation.wrappedValue.dismiss() } } }
         }.navigationViewStyle(StackNavigationViewStyle()).accentColor(HollowStyle.accent)
+        .sheet(isPresented: $gettingStarted) { HollowGettingStarted() }
     }
     private func tip(_ title: String, _ text: String, icon: String) -> some View {
         Label {

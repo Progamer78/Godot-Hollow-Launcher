@@ -23,7 +23,8 @@ enum SupportReport {
             defer { try? file.close() }
             // Stage records contain no game files or save contents.
             guard let data = try? file.read(upToCount: 16384) else { return nil }
-            return ["file": name, "stages": String(decoding: data, as: UTF8.self)]
+            let stages = String(decoding: data, as: UTF8.self).replacingOccurrences(of: library.saves.path, with: "<saves>").replacingOccurrences(of: library.root.path, with: "<library>").replacingOccurrences(of: NSHomeDirectory(), with: "<app>")
+            return ["file": name, "stages": stages]
         }
         let report: [String: Any] = [
             "schema": 1, "created": ISO8601DateFormatter().string(from: Date()),

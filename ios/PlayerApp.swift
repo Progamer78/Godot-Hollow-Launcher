@@ -32,6 +32,12 @@ struct PlayerRoot: View {
     @State private var layoutTarget: UUID?
     @State private var controllerTarget: Game?
     @State private var showingHelp = false
+    @State private var quickSetupGame: Game?
+    @State private var backupRetryGame: Game?
+    @State private var backupRetryMessage = ""
+    @State private var showingBackupRetry = false
+    @State private var showingGettingStarted = false
+    @AppStorage("hollowOnboardingComplete") private var onboardingComplete = false
     @State private var confirmDeletion = false
     @State private var pendingDeletion: [Game] = []
     @State private var collection = ""
@@ -57,6 +63,15 @@ struct PlayerRoot: View {
             }
         }
         .sheet(isPresented: $showingHelp) { HollowHelp() }
+        .sheet(item: $quickSetupGame) { game in QuickGameSetup(game: game) }
+        .sheet(isPresented: $showingGettingStarted, onDismiss: { onboardingComplete = true }) { HollowGettingStarted() }
+        .onAppear { if !onboardingComplete && library.games.isEmpty { showingGettingStarted = true } }
+        .confirmationDialog("Save backup could not finish", isPresented: $showingBackupRetry, titleVisibility: .visible) {
+            Button("Launch Once Without This Backup") {
+                if let game = backupRetryGame { backupRetryGame = nil; play(game, skipBackup: true) }
+            }
+            Button("Cancel", role: .cancel) { backupRetryGame = nil }
+        } message: { Text(backupRetryMessage + "\n\nYour files were kept. Continuing skips only this optional backup; game validation still runs. Existing backups and your backup preferences are unchanged.") }
         .confirmationDialog(pendingDeletion.count == 1 ? "Delete \(pendingDeletion.first?.displayName ?? "game")?" : "Delete these games?", isPresented: $confirmDeletion, titleVisibility: .visible) {
             Button("Delete \(pendingDeletion.count == 1 ? "Game" : "Games")", role: .destructive) {
                 let selected = pendingDeletion; pendingDeletion = []
@@ -111,7 +126,7 @@ struct PlayerRoot: View {
         .sheet(item: Binding(get: { library.pendingImport }, set: { _ in library.cancelImport() })) { candidate in
             NavigationView {
                 Form {
-                    Text("Replace \(candidate.game.name)?").font(.headline)
+                    Text("\(candidate.game.isOffloaded ? "Reinstall" : "Replace") \(candidate.game.name)?").font(.headline)
                     Text("Engine metadata: \(candidate.game.pack.version) -> \(candidate.pack.version)")
                     Text("Files: \(candidate.game.pack.fileCount) -> \(candidate.pack.fileCount)")
                     Text("Size: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: candidate.game.pack.byteCount), countStyle: .file)) -> \(ByteCountFormatter.string(fromByteCount: Int64(clamping: candidate.pack.byteCount), countStyle: .file))")
@@ -198,6 +213,7 @@ struct PlayerRoot: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
+                        Button("Import & Getting Started Help") { showingGettingStarted = true }
                         Button(action: importGame) { Label("Import Game", systemImage: "plus") }
                         Picker("APK engine hint", selection: $importEngine) {
                             Text("Detect automatically").tag("automatic")
@@ -228,9 +244,12 @@ struct PlayerRoot: View {
         return Form {
             Section {
                 HollowGameRow(game: game)
-                Button { play(game) } label: { Label(starting ? "Preparing…" : "Play Game", systemImage: "play.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8) }
+                Button {
+                    if game.isOffloaded { replacement = game; layoutTarget = nil; picker = true } else { play(game) }
+                } label: { Label(game.isOffloaded ? "Reinstall Game" : (starting ? "Preparing…" : "Play Game"), systemImage: game.isOffloaded ? "square.and.arrow.down" : "play.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 8) }
                     .buttonStyle(.borderedProminent).tint(HollowStyle.brand)
-                    .disabled(busy || RuntimeSelection.problem(for: game) != nil)
+                    .disabled(busy || (!game.isOffloaded && RuntimeSelection.problem(for: game) != nil))
+                if game.isOffloaded { Text("Game data was removed to free space. Reinstall the original game here to keep using the same saves, controls and pins.").font(.caption) }
             }
             Section(header: Text("Your game")) {
                 TextField("Name", text: field(game, \.name)).accessibilityLabel("Game name")
@@ -267,17 +286,17 @@ struct PlayerRoot: View {
                     Text("The original pack stays unchanged. Optional features such as WebRTC multiplayer may be unavailable; required native classes can prevent launch.").font(.caption)
                     }
                 }
-                Button("Replace PCK (keep saves)") { layoutTarget = nil; replacement = game; picker = true }.disabled(library.importing)
+                Button("Reinstall / Replace Game (keep progress)") { layoutTarget = nil; replacement = game; picker = true }.disabled(library.importing)
                 Button("Safe Launch") {
                     var safe = game; safe.renderer = game.pack.major == 3 ? "gles2" : "gl_compatibility"; safe.showControls = false; safe.frameLimit = 30; var controls = safe.controls; controls.controller?.enabled = false; controls.mouseEnabled = false; safe.controlProfile = controls
                     play(safe)
-                }.disabled(starting || library.importing || RuntimeSelection.problem(for: game) != nil)
+                }.disabled(starting || library.importing || game.isOffloaded || RuntimeSelection.problem(for: game) != nil)
                 Text("Safe Launch uses OpenGL, a 30 FPS cap, hidden virtual controls and disabled controller remapping for this session. It cannot supply missing classes or unsupported encryption.").font(.caption)
             }
             Section(header: Text("Saves & support")) {
                 NavigationLink("Game Files & Companion Folders", destination: GameFilesManager(game: game))
                 NavigationLink("Saves, Backups & Transfers", destination: SaveManager(game: game))
-                NavigationLink("Storage & Shader Cache", destination: StorageManager(game: game))
+                NavigationLink("Storage, Offload & Shader Cache", destination: StorageManager(game: game))
                 Button("Export Support Report") {
                     do { sharedReport = try SupportReport.export(game: game, library: library); sharingReport = true }
                     catch { library.error = error.localizedDescription }
@@ -285,6 +304,7 @@ struct PlayerRoot: View {
                 Text("Play time: \(Int((game.playedSeconds ?? 0) / 60)) minutes").font(.caption)
             }
             Section(header: Text("Control layouts")) {
+                Button { quickSetupGame = game } label: { Label("Quick Game Setup", systemImage: "wand.and.stars") }
                 Button("Controller Bindings & Stick Mouse") { controllerTarget=game }
                 Menu("Apply a Preset") {
                     ForEach(ControlProfile.presetNames, id: \.self) { name in
@@ -350,7 +370,7 @@ struct PlayerRoot: View {
             }
             Section(header: Text("Bundled compatibility components")) {
                 Text("Godot 3.6.3 / 4.7.2; Spine (version selected during build); LimboAI 1.8.1 in Godot 4; compiled-script reader v100/v101.").font(.caption)
-                Text("Required Android plugins, GDNative, other GDExtensions and .NET remain unsupported unless compatible functionality is built into a later signed player update.").font(.caption).foregroundColor(.secondary)
+                Text("Compatible Godot 4 C# assemblies run through the bundled managed interpreter. Godot 3 C#, required Android plugins and other unbundled native components are not supported.").font(.caption).foregroundColor(.secondary)
             }
             Section {
                 Button(role: .destructive) { pendingDeletion = [game]; confirmDeletion = true } label: { Label("Delete Game", systemImage: "trash") }.disabled(busy || library.readOnly)
@@ -372,12 +392,12 @@ struct PlayerRoot: View {
         })
     }
 
-    private func play(_ game: Game) {
+    private func play(_ game: Game, skipBackup: Bool = false) {
         guard !busy, !library.readOnly else { return }
         starting = true
         // Validate the directory off the UI thread before starting Godot on main.
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try library.prepare(game) }
+            let result = Result { try library.prepare(game, backupBeforeLaunch: !skipBackup) }
             DispatchQueue.main.async {
                 defer { starting = false }
                 do {
@@ -388,6 +408,8 @@ struct PlayerRoot: View {
                     let started: UIViewController? = try PlayerRuntime.startPack(library.packURL(game).path, savePath: library.saveURL(game).path, renderer: game.renderer, engineMajor: Int(game.pack.major), orientation: game.displayOrientation)
                     guard let controller = started else { throw PackError.invalid("The runtime did not create a game view.") }
                     session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio())
+                } catch let failure as LaunchPreparationError {
+                    backupRetryMessage = failure.localizedDescription; backupRetryGame = game; showingBackupRetry = true
                 } catch { library.journal(game, status: "failed"); library.error = error.localizedDescription }
             }
         }

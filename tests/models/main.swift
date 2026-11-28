@@ -677,3 +677,88 @@ do {
     require(obsoleteCalls == 0, "Cancelling invalidates the queued callback before it can touch the engine")
 }
 print("Fast yielding search pump, progress throttling, preview retention and lifecycle cancellation passed")
+
+do {
+    let text = #"{"enabled":false,"money":1.0,"large":9007199254740993,"slots":["a",true,null],"a.b":5}"#
+    let fields = try JSONSaveDocument.fields(text)
+    let boolean = fields.first { $0.label == "$root.enabled" }!
+    require(boolean.kind == "boolean" && boolean.value == "false", "JSON fields distinguish false from zero and text")
+    let changed = try JSONSaveDocument.updating(text, field: boolean, value: "true")
+    let parsed = try JSONSerialization.jsonObject(with: Data(changed.utf8)) as! [String: Any]
+    require((parsed["large"] as! NSNumber).stringValue == "9007199254740993" && parsed["enabled"] as? Bool == true, "Editing booleans preserves large integer siblings")
+    let money = fields.first { $0.label == "$root.money" }!
+    let updatedMoney = try JSONSaveDocument.updating(text, field: money, value: "-12.5")
+    let updatedMoneyFields = try JSONSaveDocument.fields(updatedMoney)
+    require(updatedMoneyFields.first { $0.label == "$root.money" }?.value == "-12.5", "Numeric fields accept negative decimals")
+    do { _ = try JSONSaveDocument.updating(text, field: money, value: "true"); fatalError("Boolean replaced a numeric field") } catch {}
+    do { _ = try JSONSaveDocument.updating(changed, field: boolean, value: "false"); fatalError("Stale JSON edit accepted") } catch {}
+    let arrayText = String(decoding: try JSONSerialization.data(withJSONObject: Array(0..<2505)), as: UTF8.self)
+    let arrayFields = try JSONSaveDocument.fields(arrayText)
+    require(arrayFields.count == 2505 && Set(arrayFields.map(\.id)).count == 2505, "JSON browser retains every field beyond 2000 with distinct paths")
+    let threeD = ControlProfile.preset("3D - WASD + camera")
+    require(threeD.joystick?.up == "W" && threeD.gestures?.cameraLook == "right" && threeD.mouseEnabled, "3D setup combines movement and right-side camera look")
+    let touch = ControlProfile.preset("Touch / physical controller")
+    require(touch.buttons.isEmpty && !touch.mouseEnabled && touch.sticks.isEmpty, "Native input preset avoids intercepting the game")
+}
+
+do {
+    let base = temporary.appendingPathComponent("SaveBrowserChecks"), identity = UUID()
+    let vault = SaveVault(root: base.appendingPathComponent("Backups"), saves: base.appendingPathComponent("Saves"))
+    let folder = vault.saves.appendingPathComponent(identity.uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([0, 255, 0, 1]).write(to: folder.appendingPathComponent("slot.sav"))
+    try Data("{\"value\":1}".utf8).write(to: folder.appendingPathComponent("state.json"))
+    let outside = base.appendingPathComponent("outside")
+    try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("shader_cache"), withDestinationURL: outside)
+    let snapshot = try vault.backup(identity, label: "Manual")
+    require(snapshot.bytes == 15, "An excluded cache link is skipped without following it")
+    try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("linked-save"), withDestinationURL: outside)
+    let listed = try vault.browse(identity)
+    require(listed.count == 3 && listed.first { $0.name == "slot.sav" }?.editable == false && listed.first { $0.name == "linked-save" }?.link == true, "Save browser lists binary files and links without pretending the folder is empty")
+    let preview = try vault.preview(identity, name: "state.json")
+    require(preview.contains("value"), "A separate link does not prevent reading a safe text file")
+    do { _ = try vault.backup(identity, label: "Manual"); fatalError("Save link was followed") }
+    catch { require(error.localizedDescription.contains("linked-save"), "Backup errors identify the offending file") }
+}
+
+do {
+    let location = temporary.appendingPathComponent("OffloadLibrary")
+    let library = GameLibrary(storageRoot: location, savesRoot: location.appendingPathComponent("Saves"))
+    let fixture = URL(fileURLWithPath: "build/proof/movement.pck")
+    library.importPack(fixture)
+    var deadline = Date().addingTimeInterval(10)
+    while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    require(library.games.count == 1, "Offload fixture must import")
+    var game = library.games[0]; game.notes = "keep notes"; game.controlProfile = .preset("3D - WASD + camera"); library.update(game)
+    try FileManager.default.createDirectory(at: library.saveURL(game), withIntermediateDirectories: true)
+    try Data("binary progress".utf8).write(to: library.saveURL(game).appendingPathComponent("progress.sav"))
+    try FileManager.default.createDirectory(at: library.gameFilesURL(game), withIntermediateDirectories: true)
+    try Data("custom map".utf8).write(to: library.gameFilesURL(game).appendingPathComponent("map.dat"))
+    _ = try library.vault.backup(game.id, label: "Manual")
+    library.offload(game)
+    require(library.games[0].isOffloaded && !FileManager.default.fileExists(atPath: library.packURL(game).path), "Offload removes only installed data")
+    require(FileManager.default.fileExists(atPath: library.saveURL(game).appendingPathComponent("progress.sav").path) && FileManager.default.fileExists(atPath: library.gameFilesURL(game).appendingPathComponent("map.dat").path), "Offload retains progress and companion files by default")
+    let reopened = GameLibrary(storageRoot: location, savesRoot: library.saves)
+    require(!reopened.readOnly && reopened.games[0].id == game.id && reopened.games[0].isOffloaded, "Offloaded state survives reopening")
+    library.importPack(fixture, replacing: library.games[0])
+    deadline = Date().addingTimeInterval(10)
+    while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    require(library.pendingImport != nil, "Reinstallation is reviewed before replacing files")
+    library.confirmImport(backupSaves: false)
+    deadline = Date().addingTimeInterval(10)
+    while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    require(!library.games[0].isOffloaded && library.games[0].id == game.id && library.games[0].notes == "keep notes" && library.games[0].controls == game.controls && FileManager.default.fileExists(atPath: library.packURL(game).path), "Reinstall preserves identity, notes, controls and progress")
+    // Simulate a force-close between moving the pack and committing offload metadata.
+    let interrupted = location.appendingPathComponent("offload-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: interrupted, withIntermediateDirectories: true)
+    try JSONEncoder().encode(OffloadPlan(game: game.id, companions: false)).write(to: interrupted.appendingPathComponent("plan.json"))
+    try FileManager.default.moveItem(at: library.packURL(game), to: interrupted.appendingPathComponent("0"))
+    let recovered = GameLibrary(storageRoot: location, savesRoot: library.saves)
+    require(!recovered.readOnly && FileManager.default.fileExists(atPath: recovered.packURL(game).path), "Interrupted uncommitted offload restores the original game data")
+    try FileManager.default.createSymbolicLink(at: library.saveURL(game).appendingPathComponent("linked-progress"), withDestinationURL: library.gameFilesURL(game))
+    do { try library.prepare(library.games[0]); fatalError("Backup failure not surfaced before launch") }
+    catch { require(error is LaunchPreparationError, "Only optional backup failure offers the launch-without-backup path") }
+    try library.prepare(library.games[0], backupBeforeLaunch: false)
+}
+print("Public release: structured JSON, complete save browser, safe cache links, setup presets and offload/reinstall recovery passed")
