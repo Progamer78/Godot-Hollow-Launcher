@@ -297,7 +297,7 @@ final class SaveVault {
         }
         _ = try backup(id, label: "Automatic: before save edit")
         guard try preview(id, name: name) == original,
-              let file = try SafeFiles.children(saveRoot(id)).first(where: { $0.1 == name }) else {
+              let file = try SafeFiles.children(saveRoot(id), excluding: Self.excluded).first(where: { $0.1 == name }) else {
             throw PackError.invalid("This save changed while it was being backed up. Reopen it before editing.")
         }
         try data.write(to: file.0, options: .atomic)

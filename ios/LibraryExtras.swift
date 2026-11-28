@@ -316,15 +316,22 @@ struct StorageManager: View {
     private func reload() {
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
-          do {
-            let saves = try SafeFiles.children(library.saveURL(game)).reduce(Int64(0)) { $0 + $1.2 }
-            let backups = try library.vault.snapshots(game.id).reduce(Int64(0)) { $0 + $1.bytes }
+            func measure(_ folder: URL) -> String {
+                do {
+                    let entries = try SafeFiles.catalog(folder)
+                    let bytes = entries.reduce(Int64(0)) { $0 + $1.bytes }
+                    let links = entries.filter(\.link).count
+                    return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) + (links == 0 ? "" : " (\(links) links not followed)")
+                } catch { return "Could not measure: \(error.localizedDescription)" }
+            }
+            let saves = measure(library.saveURL(game))
+            let backups: String
+            do { backups = ByteCountFormatter.string(fromByteCount: try library.vault.snapshots(game.id).reduce(Int64(0)) { $0 + $1.bytes }, countStyle: .file) }
+            catch { backups = "Could not measure: \(error.localizedDescription)" }
             let packBytes = ((try? FileManager.default.attributesOfItem(atPath: library.packURL(game).path)[.size]) as? NSNumber)?.int64Value ?? 0
-            let companions = try? SafeFiles.children(library.gameFilesURL(game)).reduce(Int64(0)) { $0 + $1.2 }
-            let companionSize = companions.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Could not measure"
-            let result = "Installed game pack: \(ByteCountFormatter.string(fromByteCount: packBytes, countStyle: .file))\nCompanion files: \(companionSize)\nSaves and caches: \(ByteCountFormatter.string(fromByteCount: saves, countStyle: .file))\nBackups: \(ByteCountFormatter.string(fromByteCount: backups, countStyle: .file))"
+            let companionSize = measure(library.gameFilesURL(game))
+            let result = "Installed game pack: \(ByteCountFormatter.string(fromByteCount: packBytes, countStyle: .file))\nCompanion files: \(companionSize)\nSaves and caches: \(saves)\nBackups: \(backups)"
             DispatchQueue.main.async { summary = result; busy = false }
-          } catch { DispatchQueue.main.async { summary = error.localizedDescription; busy = false } }
         }
     }
 }
