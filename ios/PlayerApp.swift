@@ -66,12 +66,6 @@ struct PlayerRoot: View {
         .sheet(item: $quickSetupGame) { game in QuickGameSetup(game: game) }
         .sheet(isPresented: $showingGettingStarted, onDismiss: { onboardingComplete = true }) { HollowGettingStarted() }
         .onAppear { if !onboardingComplete && library.games.isEmpty { showingGettingStarted = true } }
-        .confirmationDialog("Save backup could not finish", isPresented: $showingBackupRetry, titleVisibility: .visible) {
-            Button("Launch Once Without This Backup") {
-                if let game = backupRetryGame { backupRetryGame = nil; play(game, skipBackup: true) }
-            }
-            Button("Cancel", role: .cancel) { backupRetryGame = nil }
-        } message: { Text(backupRetryMessage + "\n\nYour files were kept. Continuing skips only this optional backup; game validation still runs. Existing backups and your backup preferences are unchanged.") }
         .confirmationDialog(pendingDeletion.count == 1 ? "Delete \(pendingDeletion.first?.displayName ?? "game")?" : "Delete these games?", isPresented: $confirmDeletion, titleVisibility: .visible) {
             Button("Delete \(pendingDeletion.count == 1 ? "Game" : "Games")", role: .destructive) {
                 let selected = pendingDeletion; pendingDeletion = []
@@ -237,6 +231,12 @@ struct PlayerRoot: View {
             }
             .disabled(starting)
         }.navigationViewStyle(StackNavigationViewStyle()).accentColor(HollowStyle.accent)
+        .confirmationDialog("Save backup could not finish", isPresented: $showingBackupRetry, titleVisibility: .visible) {
+            Button("Launch Once Without This Backup") {
+                if let game = backupRetryGame { backupRetryGame = nil; play(game, skipBackup: true) }
+            }
+            Button("Cancel", role: .cancel) { backupRetryGame = nil }
+        } message: { Text(backupRetryMessage + "\n\nYour files were kept. Continuing skips only this optional backup; game validation still runs. Existing backups and your backup preferences are unchanged.") }
     }
 
     private func details(_ original: Game) -> some View {
@@ -266,6 +266,7 @@ struct PlayerRoot: View {
                 if let played = game.lastPlayed { Text("Last played: \(DateFormatter.localizedString(from: played, dateStyle: .medium, timeStyle: .short))").font(.caption) }
             }
             Section(header: Text("Launch & Compatibility")) {
+                NavigationLink("Check Installed Game & Save Files", destination: GameFileCheckView(game: game))
                 if let journal = library.previousLaunch(game), ["starting", "running", "failed"].contains(journal.status) {
                     Text(journal.status == "starting" || journal.status == "failed" ? "The previous launch did not finish. Try Safe Launch and export a support report." : "The previous session ended without a recorded background transition. It may have been closed or interrupted.").font(.caption).foregroundColor(.orange)
                 }
@@ -304,6 +305,7 @@ struct PlayerRoot: View {
                 Text("Play time: \(Int((game.playedSeconds ?? 0) / 60)) minutes").font(.caption)
             }
             Section(header: Text("Control layouts")) {
+                NavigationLink("Portable Setup: Controls, Pins & Launch Settings", destination: SetupTransfer(game: game))
                 Button { quickSetupGame = game } label: { Label("Quick Game Setup", systemImage: "wand.and.stars") }
                 Button("Controller Bindings & Stick Mouse") { controllerTarget=game }
                 Menu("Apply a Preset") {

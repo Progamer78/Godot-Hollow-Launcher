@@ -379,6 +379,32 @@ final class GameLibrary: ObservableObject {
         }
     }
 
+    func checkFiles(_ game: Game) -> [GameFileCheck] {
+        var checks: [GameFileCheck] = []
+        guard !game.isOffloaded, files.fileExists(atPath: packURL(game).path) else {
+            return [GameFileCheck(title: "Game data", status: "blocked", detail: "Not installed. Reinstall from the game page; your saves and settings can still be kept.")]
+        }
+        do {
+            let info = try ExecutableImport.inspect(packURL(game), key: scriptKey(game), externalFiles: gameFilesURL(game))
+            checks.append(GameFileCheck(title: "Pack structure", status: "pass", detail: "Godot \(info.version), \(info.fileCount) entries. The selected private pack passed inspection."))
+            var checked = game; checked.pack = info
+            if let reason = RuntimeSelection.problem(for: checked) { checks.append(GameFileCheck(title: "Runtime requirements", status: "blocked", detail: reason)) }
+            else { checks.append(GameFileCheck(title: "Runtime requirements", status: "pass", detail: "The selected bundled engine can attempt this pack. Native game initialization and gameplay still need a launch test.")) }
+        } catch { checks.append(GameFileCheck(title: "Game data", status: "blocked", detail: error.localizedDescription)) }
+        do {
+            let entries = try vault.browse(game.id)
+            let links = entries.filter { $0.link }
+            checks.append(GameFileCheck(title: "Saved files", status: links.isEmpty ? "pass" : "warning", detail: "\(entries.filter { !$0.link }.count) regular files; \(links.count) links. Binary formats are retained even when they cannot be edited."))
+            if !links.isEmpty { checks.append(GameFileCheck(title: "Save links", status: "warning", detail: "Not followed: " + links.prefix(8).map(\.name).joined(separator: ", ") + ". Strict backups may refuse these entries.")) }
+        } catch { checks.append(GameFileCheck(title: "Save folder access", status: "warning", detail: error.localizedDescription)) }
+        if vault.policy(game.id).beforeLaunch {
+            do { _ = try SafeFiles.children(saveURL(game), excluding: SaveVault.excluded); checks.append(GameFileCheck(title: "Pre-launch backup paths", status: "pass", detail: "The save paths passed the copy-safety check. Free space and byte budget are checked again when creating the backup.")) }
+            catch { checks.append(GameFileCheck(title: "Pre-launch backup paths", status: "warning", detail: error.localizedDescription + " Launching once without this optional backup remains available.")) }
+        } else { checks.append(GameFileCheck(title: "Pre-launch backup", status: "info", detail: "Disabled in this game's backup preferences. Manual backups remain available.")) }
+        checks.append(GameFileCheck(title: "Companion assets", status: "info", detail: "Hollow preserves folders supplied with the game, but cannot infer every external asset the game's code may request. Import the complete download and use Game Files for extra assets."))
+        return checks
+    }
+
     func importGameFiles(_ source: URL, for game: Game, folder: Bool) {
         guard !importing, pendingImport == nil, !readOnly else { return }
         importing = true; importStatus = "Importing companion files…"
@@ -452,6 +478,7 @@ enum LaunchPreparationError: LocalizedError {
     var errorDescription: String? { if case .backup(let message) = self { return message }; return nil }
 }
 struct OffloadPlan: Codable { let game: UUID; let companions: Bool }
+struct GameFileCheck: Identifiable { let title: String; let status: String; let detail: String; var id: String { title } }
 struct ImportCandidate: Identifiable {
     let id = UUID()
     let game: Game
@@ -459,4 +486,56 @@ struct ImportCandidate: Identifiable {
     let note: String?
     let staging: URL
     let key: Data?
+}
+
+// Portable setup contains no pack, executable, encryption key or save file.
+// Pins are optional and never applied/frozen automatically after import.
+struct PortableGameSetup: Codable {
+    var schema = 1
+    let title: String
+    let engineMajor: UInt32
+    let packBytes: UInt64
+    var controls: ControlProfile
+    var showControls: Bool
+    var renderer: String
+    var orientation: String
+    var frameLimit: Int
+    var pins: [SavedCheat]
+    init(game: Game, includePins: Bool) {
+        title = game.displayName; engineMajor = game.pack.major; packBytes = game.pack.byteCount
+        controls = game.controls; showControls = game.showControls; renderer = game.renderer
+        orientation = game.displayOrientation; frameLimit = game.frameLimit ?? 0
+        pins = includePins ? (game.savedCheats ?? []) : []
+    }
+    static func decode(_ data: Data) throws -> PortableGameSetup {
+        guard data.count <= 1024 * 1024 else { throw PackError.invalid("Setup files must be at most 1 MB.") }
+        var result = try JSONDecoder().decode(Self.self, from: data)
+        guard result.schema == 1, [3, 4].contains(result.engineMajor), result.pins.count <= 1000,
+              result.title.count <= 240 else { throw PackError.invalid("Unsupported or oversized game setup.") }
+        result.controls.constrain()
+        guard ["project", "gles2", "gles3", "mobile", "gl_compatibility"].contains(result.renderer),
+              ["automatic", "portrait", "landscape"].contains(result.orientation), [0, 30, 60, 120].contains(result.frameLimit) else { throw PackError.invalid("This setup contains invalid launch settings.") }
+        for pin in result.pins {
+            guard pin.name.count <= 200, pin.label.count <= 4096, pin.value.count <= 512, ["int", "float", "bool", "string"].contains(pin.type) else { throw PackError.invalid("This setup contains an invalid pin.") }
+        }
+        return result
+    }
+    func applying(to original: Game, controls applyControls: Bool, launch: Bool, pins importPins: Bool, replacePins: Bool) throws -> Game {
+        var game = original
+        if applyControls { game.controlProfile = controls; game.showControls = showControls }
+        if launch {
+            guard engineMajor == original.pack.major else { throw PackError.invalid("Launch settings must match this game's engine family.") }
+            let valid = engineMajor == 3 ? ["project", "gles2", "gles3"] : ["project", "mobile", "gl_compatibility"]
+            guard valid.contains(renderer) else { throw PackError.invalid("The renderer does not match this engine family.") }
+            game.renderer = renderer; game.orientation = orientation; game.frameLimit = frameLimit
+        }
+        if importPins {
+            var selected = replacePins ? [] : (original.savedCheats ?? [])
+            for var pin in pins where !selected.contains(where: { $0.label == pin.label && $0.type == pin.type }) {
+                pin.id = UUID(); pin.monitored = false; selected.append(pin)
+            }
+            game.savedCheats = selected
+        }
+        return game
+    }
 }

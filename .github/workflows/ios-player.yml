@@ -12,6 +12,10 @@ on:
         description: 'Reuse engine compiler outputs (disable for a clean diagnostic build)'
         type: boolean
         default: true
+      preflight_only:
+        description: 'Validate models, imports and iOS source without building engines or an IPA'
+        type: boolean
+        default: false
       dotnet_probe:
         description: 'Run the isolated C# interpreter experiment instead of building an IPA'
         type: boolean
@@ -49,7 +53,7 @@ jobs:
           PY
       - name: Restore engine compiler cache
         id: engine_cache
-        if: github.event_name != 'workflow_dispatch' || inputs.use_build_cache
+        if: (github.event_name != 'workflow_dispatch' || inputs.use_build_cache) && !inputs.preflight_only
         uses: actions/cache/restore@v4
         with:
           path: .cache/hollow-engine-cache
@@ -181,6 +185,7 @@ jobs:
             .cache/godot-source/drivers/apple_embedded/*.swift \
             2>&1 | tee build/ios-typecheck.log
       - name: Verify iOS graphics and save-directory behavior after type-check
+        if: ${{ !inputs.preflight_only }}
         run: python3 tools/check_ios_graphics.py build/graphics-source build/ios-graphics
       - name: Compile and link archive importer for iPhone before building engines
         run: |
@@ -188,10 +193,12 @@ jobs:
           python3 tools/check_ios_archive_link.py .cache/godot-source build/ios-archive-link \
             2>&1 | tee build/ios-archive-link.log
       - name: Exercise input views and keyboard in an iPhone simulator
+        if: ${{ !inputs.preflight_only }}
         run: |
           set -o pipefail
           python3 tools/check_input_ui.py build/input-ui 2>&1 | tee build/input-ui.log
       - name: Compile isolated Godot 3 framework
+        if: ${{ !inputs.preflight_only }}
         id: engine3_build
         run: |
           set -o pipefail
@@ -213,6 +220,7 @@ jobs:
           python3 tools/build_godot3_framework.py .cache/godot3-source build/runtime3 \
             2>&1 | tee build/godot3-link.log
       - name: Compile ARM64 runtime with external main-pack support
+        if: ${{ !inputs.preflight_only }}
         id: engine4_build
         run: |
           set -o pipefail
@@ -243,6 +251,7 @@ jobs:
           path: .cache/hollow-engine-cache
           key: ${{ steps.engine_cache.outputs.cache-primary-key }}
       - name: Install player runtime into exported Xcode project
+        if: ${{ !inputs.preflight_only }}
         run: |
           spine_notice=()
           if [ "$SPINE_RUNTIME" != 'none' ]; then
@@ -251,6 +260,7 @@ jobs:
           python3 tools/prepare_xcode.py build/ios .cache/godot-source/bin/libgodot.ios.template_release.arm64.a "${spine_notice[@]}" --compatibility-license build/COMPATIBILITY-LICENSES.txt --spine-version "$SPINE_RUNTIME"
           python3 tools/install_dotnet_runtime.py prepare build/ios build/dotnet-runtime/stage.json
       - name: Build Xcode archive (unsigned)
+        if: ${{ !inputs.preflight_only }}
         run: |
           set -o pipefail
           xcodebuild archive \
@@ -263,6 +273,7 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="" CODE_SIGN_ENTITLEMENTS="" \
             OTHER_CODE_SIGN_FLAGS="" 2>&1 | tee build/xcodebuild.log
       - name: Package IPA for personal signing
+        if: ${{ !inputs.preflight_only }}
         run: |
           mkdir -p build/package/Payload
           cp -R build/ios/player.xcarchive/Products/Applications/*.app build/package/Payload/
@@ -275,7 +286,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: GodotPlayer-build-and-tests
+          name: ${{ inputs.preflight_only && 'Hollow-release-preflight' || 'GodotPlayer-build-and-tests' }}
           retention-days: 90
           path: |
             build/GodotPlayer-unsigned.ipa

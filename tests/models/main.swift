@@ -762,3 +762,25 @@ do {
     try library.prepare(library.games[0], backupBeforeLaunch: false)
 }
 print("Public release: structured JSON, complete save browser, safe cache links, setup presets and offload/reinstall recovery passed")
+
+do {
+    var source = Game(id: UUID(), name: "Portable source", pack: pack)
+    source.controlProfile = .preset("3D - WASD + camera"); source.renderer = "gl_compatibility"; source.orientation = "landscape"; source.frameLimit = 60
+    source.savedCheats = [SavedCheat(name: "Coins", label: "/root/Game.coins", type: "int", value: "42", monitored: true)]
+    let privateSetup = PortableGameSetup(game: source, includePins: false)
+    require(privateSetup.pins.isEmpty, "Setup export omits pins unless requested")
+    let encoded = try JSONEncoder().encode(PortableGameSetup(game: source, includePins: true))
+    let portable = try PortableGameSetup.decode(encoded)
+    var target = Game(id: UUID(), name: "Keep target name", pack: pack); target.notes = "private note"; target.renderer = "mobile"
+    let applied = try portable.applying(to: target, controls: true, launch: false, pins: true, replacePins: false)
+    require(applied.id == target.id && applied.name == target.name && applied.notes == target.notes && applied.renderer == "mobile", "Portable setup never changes identity, notes or unselected settings")
+    require(applied.controls == source.controls && applied.savedCheats?.count == 1 && applied.savedCheats?.first?.monitored == false && applied.savedCheats?.first?.id != source.savedCheats?.first?.id, "Imported pins have fresh IDs and monitoring disabled")
+    let duplicate = try portable.applying(to: applied, controls: false, launch: true, pins: true, replacePins: false)
+    require(duplicate.savedCheats?.count == 1 && duplicate.renderer == source.renderer && duplicate.frameLimit == 60, "Setup merge avoids duplicate pin paths and applies selected launch preferences")
+    var wrongFamily = target; wrongFamily.pack = PackInfo(format: 1, major: 3, minor: 6, patch: 3, fileCount: 1, byteCount: 1)
+    do { _ = try portable.applying(to: wrongFamily, controls: false, launch: true, pins: false, replacePins: false); fatalError("Cross-engine renderer settings accepted") } catch {}
+    var unsupported = portable; unsupported.schema = 999
+    do { _ = try PortableGameSetup.decode(JSONEncoder().encode(unsupported)); fatalError("Unknown setup format accepted") } catch {}
+    require(!String(decoding: encoded, as: UTF8.self).contains("private note"), "Portable setup does not export library notes")
+}
+print("Portable setup privacy, selective imports, pin identity, merge and runtime validation passed")

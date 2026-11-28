@@ -102,6 +102,28 @@ struct SaveFileEntry: Identifiable {
 }
 
 enum SafeFiles {
+    static func catalog(_ source: URL, excluding: Set<String> = []) throws -> [SaveFileEntry] {
+        guard FileManager.default.fileExists(atPath: source.path) else { return [] }
+        guard try source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw PackError.invalid("The save folder itself is a symbolic link. It was not followed.") }
+        let base = source.standardizedFileURL.resolvingSymlinksInPath(), components = base.pathComponents
+        var error: Error?, entries: [SaveFileEntry] = [], visited = 0
+        guard let iterator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [], errorHandler: { _, failure in error = failure; return false }) else { throw PackError.invalid("Could not read this folder.") }
+        for case let file as URL in iterator {
+            visited += 1
+            guard visited <= 100000 else { throw PackError.invalid("Too many files to browse. Open the game's save folder in Files.") }
+            let parts = file.standardizedFileURL.pathComponents
+            guard parts.count > components.count, parts.starts(with: components) else { throw PackError.invalid("Could not establish a safe relative path for ‘\(file.lastPathComponent)’.") }
+            let name = parts.dropFirst(components.count).joined(separator: "/")
+            if let first = name.split(separator: "/").first, excluding.contains(String(first)) { iterator.skipDescendants(); continue }
+            if try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true { iterator.skipDescendants(); entries.append(SaveFileEntry(name: name, bytes: 0, link: true)); continue }
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard file.resolvingSymlinksInPath().pathComponents.starts(with: components) else { throw PackError.invalid("Save path ‘\(name)’ resolves outside the save folder.") }
+            if values.isRegularFile == true { entries.append(SaveFileEntry(name: name, bytes: Int64(values.fileSize ?? 0), link: false)) }
+        }
+        if let error = error { throw error }
+        return entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     static func children(_ root: URL, excluding: Set<String> = [], directory: ((String) throws -> Void)? = nil) throws -> [(URL, String, Int64)] {
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
         let base = root.standardizedFileURL.resolvingSymlinksInPath()
@@ -112,17 +134,17 @@ enum SafeFiles {
         // Foundation may expand an ancestor alias such as /var -> /private/var
         // in enumerated URLs. Use the same canonical root for enumeration,
         // containment and relative names so exclusions and restored paths agree.
-        guard let iterator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey], options: [], errorHandler: { _, error in enumerationError = error; return false }) else { throw PackError.invalid("Cannot read the save folder; no backup was created.") }
+        guard let iterator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isSymbolicLinkKey], options: [], errorHandler: { _, error in enumerationError = error; return false }) else { throw PackError.invalid("Cannot read the save folder; no backup was created.") }
         for case let url as URL in iterator {
             visited += 1
             guard visited <= 100000 else { throw PackError.invalid("Save folder has too many files or directories to back up.") }
-            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey])
             let lexical = url.standardizedFileURL.pathComponents
             let localName = lexical.starts(with: baseComponents) ? lexical.dropFirst(baseComponents.count).joined(separator: "/") : url.lastPathComponent
             // Excluded diagnostic/cache links must never be followed, but do
             // not need to prevent backing up the game's actual progress.
             if let first = localName.split(separator: "/").first, excluding.contains(String(first)) { iterator.skipDescendants(); continue }
-            guard values.isSymbolicLink != true else { throw PackError.invalid("Cannot back up ‘\(localName)’ because it is a symbolic link. It was left unchanged. Move the link out of the save folder, or skip this optional backup when launching.") }
+            guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw PackError.invalid("Cannot back up ‘\(localName)’ because it is a symbolic link. It was left unchanged. Move the link out of the save folder, or skip this optional backup when launching.") }
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
             let canonical = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
             guard canonical.count > baseComponents.count, canonical.starts(with: baseComponents) else { throw PackError.invalid("Cannot back up ‘\(localName)’ because its resolved path is outside this game's save folder. The file was left unchanged.") }
             let relative = canonical.dropFirst(baseComponents.count).joined(separator: "/")
@@ -155,28 +177,7 @@ final class SaveVault {
     private func gameRoot(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString) }
     private func saveRoot(_ id: UUID) -> URL { saves.appendingPathComponent(id.uuidString) }
     static let excluded: Set<String> = ["player.log", "startup.log", "startup.previous.log", "logs", "shader_cache"]
-    func browse(_ id: UUID) throws -> [SaveFileEntry] {
-        let source = saveRoot(id)
-        guard FileManager.default.fileExists(atPath: source.path) else { return [] }
-        guard try source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw PackError.invalid("The save folder itself is a symbolic link. It was not followed.") }
-        let base = source.standardizedFileURL.resolvingSymlinksInPath(), components = base.pathComponents
-        var error: Error?, entries: [SaveFileEntry] = [], visited = 0
-        guard let iterator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], options: [], errorHandler: { _, failure in error = failure; return false }) else { throw PackError.invalid("Could not read this game's save folder.") }
-        for case let file as URL in iterator {
-            visited += 1
-            guard visited <= 100000 else { throw PackError.invalid("Too many files to browse. Open the game's save folder in Files.") }
-            let parts = file.standardizedFileURL.pathComponents
-            guard parts.count > components.count, parts.starts(with: components) else { throw PackError.invalid("Could not establish a safe relative path for ‘\(file.lastPathComponent)’.") }
-            let name = parts.dropFirst(components.count).joined(separator: "/")
-            if let first = name.split(separator: "/").first, Self.excluded.contains(String(first)) { iterator.skipDescendants(); continue }
-            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            if values.isSymbolicLink == true { iterator.skipDescendants(); entries.append(SaveFileEntry(name: name, bytes: 0, link: true)); continue }
-            guard file.resolvingSymlinksInPath().pathComponents.starts(with: components) else { throw PackError.invalid("Save path ‘\(name)’ resolves outside the save folder.") }
-            if values.isRegularFile == true { entries.append(SaveFileEntry(name: name, bytes: Int64(values.fileSize ?? 0), link: false)) }
-        }
-        if let error = error { throw error }
-        return entries.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
+    func browse(_ id: UUID) throws -> [SaveFileEntry] { try SafeFiles.catalog(saveRoot(id), excluding: Self.excluded) }
     func policy(_ id: UUID) -> BackupPolicy {
         guard let data = UserDefaults.standard.data(forKey: "hollowBackupPolicy.\(id.uuidString)"),
               var result = try? JSONDecoder().decode(BackupPolicy.self, from: data) else { return BackupPolicy() }
