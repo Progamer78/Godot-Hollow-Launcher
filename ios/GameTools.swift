@@ -29,8 +29,11 @@ struct GameTools: View {
     @State private var status = ""
     @State private var paused = false
     @AppStorage("hollowPinnedMonitor") private var showPinnedMonitor = false
-    @State private var backedUp = false
-    @State private var backupFailed = false
+    @State private var editingAllowed = false
+    @State private var backupBusy = false
+    @State private var backupFailure: String?
+    @State private var confirmingBackupSkip = false
+    @State private var skippedBackup = false
     @State private var speed = 1.0
     @State private var frozenRows: [ToolStat] = []
     private let watchTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -48,17 +51,29 @@ struct GameTools: View {
                     let reply = ToolsBridge.send(["action": "pause", "enabled": value])
                     if reply.ok { paused = value } else { status = reply.message ?? "The scene is not ready." }
                 })).padding(.horizontal)
-                if !backedUp {
-                    Text(backupFailed ? "Save backup failed. Reopen tools after resolving storage/save errors; editing is disabled." : "Backing up saves before editing...").font(.caption).foregroundColor(.orange).padding()
+                if !editingAllowed {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if backupBusy { ProgressView("Backing up saves before editing…") }
+                        else if let failure = backupFailure {
+                            Text("Save backup could not finish. You can still search and inspect values.").font(.caption).foregroundColor(.orange)
+                            Text(failure).font(.caption).lineLimit(4).textSelection(.enabled)
+                            HStack {
+                                Button("Retry Backup", action: backUpBeforeEditing)
+                                Spacer()
+                                Button("Continue Without Backup…") { confirmingBackupSkip = true }
+                            }.font(.caption)
+                        } else { Text("Preparing game tools…").font(.caption) }
+                    }.padding()
                 }
-                if state.tab == "search" { SearchToolsPanel(state: state, canEdit: backedUp, frozen: frozenRows, onEdit: { selected = $0 }) }
-                else if state.tab == "scene" { SceneToolsPanel(state: state, canEdit: backedUp, onEdit: { selected = $0 }) }
+                if skippedBackup { Text("Backup skipped for this tools session. Backup preferences are unchanged.").font(.caption).foregroundColor(.orange).padding(.horizontal) }
+                if state.tab == "search" { SearchToolsPanel(state: state, canEdit: editingAllowed, frozen: frozenRows, onEdit: { selected = $0 }) }
+                else if state.tab == "scene" { SceneToolsPanel(state: state, canEdit: editingAllowed, onEdit: { selected = $0 }) }
                 else if state.tab == "pins" { pinsView } else { consoleView }
             }
             .navigationTitle("Game Tools")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) { if state.tab == "pins" { EditButton() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { presentation.wrappedValue.dismiss() }.disabled(state.activityReply?.searching == true) } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { presentation.wrappedValue.dismiss() }.disabled(state.activityReply?.searching == true || backupBusy) } }
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear {
@@ -68,12 +83,7 @@ struct GameTools: View {
             paused = reply.ok
             refreshSearch()
             refreshFreezes()
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try library.vault.automaticBackup(gameID, event: "tools") }
-                DispatchQueue.main.async {
-                    switch result { case .success: backedUp = true; case .failure(let error): backupFailed = true; status = error.localizedDescription }
-                }
-            }
+            backUpBeforeEditing()
         }
         .onReceive(watchTimer) { _ in
             if state.autoRefresh && state.tab == "search" && !state.searching { refreshSearch() }
@@ -81,7 +91,10 @@ struct GameTools: View {
         }
         .onChange(of: state.tab) { _ in refreshFreezes(); if state.tab == "search" { refreshSearch() } }
         .onDisappear { state.setInspectionActive(false); _ = ToolsBridge.send(["action": "pause", "enabled": false]) }
-        .interactiveDismissDisabled(state.activityReply?.searching == true)
+        .interactiveDismissDisabled(state.activityReply?.searching == true || backupBusy)
+        .confirmationDialog("Continue without a save backup?", isPresented: $confirmingBackupSkip, titleVisibility: .visible) {
+            Button("Enable Editing for This Tools Session") { editingAllowed = true; skippedBackup = true; backupFailure = nil }
+        } message: { Text("No new save backup was created. Edits and console commands can change game progress. Continue only if you are comfortable using your existing saves and backups. This choice does not change your backup preferences.") }
         .sheet(item: $selected) { stat in
             StatEditor(stat: stat, gameID: gameID) {
                 refreshFreezes()
@@ -93,6 +106,21 @@ struct GameTools: View {
                 guard var game=library.games.first(where:{$0.id == gameID}), let index=game.savedCheats?.firstIndex(where:{$0.id == updated.id}) else { return }
                 game.savedCheats?[index]=updated; library.update(game)
             })
+        }
+    }
+
+    private func backUpBeforeEditing() {
+        guard !backupBusy, !editingAllowed else { return }
+        backupBusy = true; backupFailure = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try library.vault.automaticBackup(gameID, event: "tools") }
+            DispatchQueue.main.async {
+                backupBusy = false
+                switch result {
+                case .success: editingAllowed = true
+                case .failure(let error): backupFailure = error.localizedDescription
+                }
+            }
         }
     }
 
@@ -125,8 +153,8 @@ struct GameTools: View {
                     })).disabled(pin.monitored != true && pins.filter { $0.monitored == true }.count >= 5)
                     HStack {
                         Button("Edit Value") { renamingPin = false; selectedPin=pin }
-                        Button("Apply") { apply(pin, frozen: false) }.disabled(!backedUp)
-                        Button("Freeze") { apply(pin, frozen: true) }.disabled(!backedUp)
+                        Button("Apply") { apply(pin, frozen: false) }.disabled(!editingAllowed)
+                        Button("Freeze") { apply(pin, frozen: true) }.disabled(!editingAllowed)
                         Button("Remove") {
                             guard var game = library.games.first(where: { $0.id == gameID }) else { return }
                             game.savedCheats?.removeAll { $0.id == pin.id }; library.update(game)
@@ -162,6 +190,7 @@ struct GameTools: View {
     private var pins: [SavedCheat] { library.games.first { $0.id == gameID }?.savedCheats ?? [] }
 
     private func apply(_ pin: SavedCheat, frozen: Bool) {
+        guard editingAllowed else { return }
         let matches = (ToolsBridge.send(["action": "scan", "search": pin.label]).rows ?? []).filter { $0.label == pin.label && $0.type == pin.type }
         guard matches.count == 1, let target = ToolsBridge.target(matches[0]) else { status = "The pinned variable is missing or ambiguous in the current scene."; return }
         let reply = ToolsBridge.send(["action": frozen ? "freeze" : "edit", "target": target, "value": pin.value])
@@ -189,14 +218,14 @@ struct GameTools: View {
                 Slider(value: $speed, in: 0.25...3, step: 0.25, onEditingChanged: { editing in if !editing { status = ToolsBridge.send(["action": "options", "speed": speed]).message ?? "" } })
                 Text("Speed affects engine time and may disrupt physics or game logic. Audio playback speed is not changed.").font(.caption)
                 Text(status).font(.caption)
-            }.disabled(!backedUp)
+            }.disabled(!editingAllowed)
             Section(header: Text("Expression console")) {
                 Text("Expressions run against the scene root. Use the actual object and property names shown in Search or Scene.").font(.caption)
                 Text("Read: get_node('Game').get('money')\nChange: get_node('Game').set('money', 9999)")
                     .font(.system(.caption, design: .monospaced)).foregroundColor(.secondary)
                 TextField("Expression", text: $state.consoleCode, onCommit: evaluate)
                     .font(.system(.body, design: .monospaced)).autocapitalization(.none).disableAutocorrection(true)
-                Button("Run Expression", action: evaluate).disabled(!backedUp || state.consoleCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Run Expression", action: evaluate).disabled(!editingAllowed || state.consoleCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Text("Console calls can change game state. Use the stats editor for tracked edits and undo.").font(.caption).foregroundColor(.secondary)
             }
             Section(header: Text("Output")) {
@@ -211,7 +240,7 @@ struct GameTools: View {
         state.receive(ToolsBridge.send(["action": "search_results", "page": state.page]))
     }
     private func evaluate() {
-        guard backedUp else { status = "Wait for the save backup to finish before running expressions."; return }
+        guard editingAllowed else { status = "Finish the save backup or choose Continue Without Backup before running expressions."; return }
         let expression = state.consoleCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expression.isEmpty else { return }
         let reply = ToolsBridge.send(["action": "evaluate", "code": expression])

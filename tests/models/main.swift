@@ -727,6 +727,11 @@ do {
     require(preview.contains("value"), "A separate link does not prevent reading a safe text file")
     do { _ = try vault.backup(identity, label: "Manual"); fatalError("Save link was followed") }
     catch { require(error.localizedDescription.contains("linked-save"), "Backup errors identify the offending file") }
+    do { _ = try vault.automaticBackup(identity, event: "tools"); fatalError("Tools backup followed a save link") }
+    catch { require(error.localizedDescription.contains("linked-save"), "Game Tools receives the same specific save-path failure") }
+    var toolsPolicy = vault.policy(identity); toolsPolicy.beforeTools = false; vault.setPolicy(identity, toolsPolicy)
+    let toolsBackup = try vault.automaticBackup(identity, event: "tools")
+    require(toolsBackup == nil && vault.policy(identity).beforeLaunch, "Disabling the optional Tools backup leaves launch protection enabled")
 }
 
 do {
