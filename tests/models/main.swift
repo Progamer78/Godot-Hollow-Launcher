@@ -715,6 +715,8 @@ do {
     require(snapshot.bytes == 15, "An excluded cache link is skipped without following it")
     try FileManager.default.removeItem(at: folder.appendingPathComponent("shader_cache"))
     try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("shader_cache"), withDestinationURL: base.appendingPathComponent("missing-cache"))
+    let withBrokenCache = try SafeFiles.catalog(folder)
+    require(withBrokenCache.count == 3 && withBrokenCache.first { $0.name == "shader_cache" }?.link == true, "Read-only catalogs retain dangling links without resolving the leaf")
     try vault.edit(identity, name: "state.json", original: "{\"value\":1}", text: "{\"value\":2}")
     let edited = try vault.preview(identity, name: "state.json")
     require(edited == "{\"value\":2}", "An excluded broken cache link does not block a backed-up save edit")

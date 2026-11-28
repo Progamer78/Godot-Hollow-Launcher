@@ -102,6 +102,14 @@ struct SaveFileEntry: Identifiable {
 }
 
 enum SafeFiles {
+    private static func entryComponents(_ url: URL, root: [String]) -> [String] {
+        // Keep the leaf lexical until its link flag is checked. On Apple
+        // platforms standardizing a dangling link can rewrite ancestor aliases
+        // differently from the existing root (/var versus /private/var).
+        let parts = url.pathComponents
+        if parts.starts(with: root) { return parts }
+        return url.deletingLastPathComponent().resolvingSymlinksInPath().pathComponents + [url.lastPathComponent]
+    }
     static func catalog(_ source: URL, excluding: Set<String> = []) throws -> [SaveFileEntry] {
         guard FileManager.default.fileExists(atPath: source.path) else { return [] }
         guard try source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw PackError.invalid("The save folder itself is a symbolic link. It was not followed.") }
@@ -111,7 +119,7 @@ enum SafeFiles {
         for case let file as URL in iterator {
             visited += 1
             guard visited <= 100000 else { throw PackError.invalid("Too many files to browse. Open the game's save folder in Files.") }
-            let parts = file.standardizedFileURL.pathComponents
+            let parts = entryComponents(file, root: components)
             guard parts.count > components.count, parts.starts(with: components) else { throw PackError.invalid("Could not establish a safe relative path for ‘\(file.lastPathComponent)’.") }
             let name = parts.dropFirst(components.count).joined(separator: "/")
             if let first = name.split(separator: "/").first, excluding.contains(String(first)) { iterator.skipDescendants(); continue }
@@ -138,14 +146,15 @@ enum SafeFiles {
         for case let url as URL in iterator {
             visited += 1
             guard visited <= 100000 else { throw PackError.invalid("Save folder has too many files or directories to back up.") }
-            let lexical = url.standardizedFileURL.pathComponents
-            let localName = lexical.starts(with: baseComponents) ? lexical.dropFirst(baseComponents.count).joined(separator: "/") : url.lastPathComponent
+            let lexical = entryComponents(url, root: baseComponents)
+            guard lexical.count > baseComponents.count, lexical.starts(with: baseComponents) else { throw PackError.invalid("Could not establish a safe relative path for ‘\(url.lastPathComponent)’.") }
+            let localName = lexical.dropFirst(baseComponents.count).joined(separator: "/")
             // Excluded diagnostic/cache links must never be followed, but do
             // not need to prevent backing up the game's actual progress.
             if let first = localName.split(separator: "/").first, excluding.contains(String(first)) { iterator.skipDescendants(); continue }
             guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw PackError.invalid("Cannot back up ‘\(localName)’ because it is a symbolic link. It was left unchanged. Move the link out of the save folder, or skip this optional backup when launching.") }
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey])
-            let canonical = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            let canonical = url.resolvingSymlinksInPath().pathComponents
             guard canonical.count > baseComponents.count, canonical.starts(with: baseComponents) else { throw PackError.invalid("Cannot back up ‘\(localName)’ because its resolved path is outside this game's save folder. The file was left unchanged.") }
             let relative = canonical.dropFirst(baseComponents.count).joined(separator: "/")
             if values.isDirectory == true { try directory?(relative) }
