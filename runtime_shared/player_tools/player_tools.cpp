@@ -206,7 +206,8 @@ bool PlayerTools::resolve(const Dictionary &target, Object *&owner, Array &path,
 
 bool PlayerTools::resolve_path(uint64_t id, const Array &path, Object *&owner, Variant &value, String &error) {
     owner = live_object(id);
-    if (!owner || path.size() < 1 || path.size() > 8) { error = "This stat's owner no longer exists. Refresh the list."; return false; }
+    if (!owner) { error = "This stat's owner no longer exists. Refresh the list."; return false; }
+    if (path.size() < 1 || path.size() > EXTENDED_PATH) { error = "Invalid stat path."; return false; }
     value = owner;
     for (int i = 0; i < path.size(); i++) {
         if (path[i].get_type() != Variant::DICTIONARY) { error = "Invalid stat path."; return false; }
@@ -383,7 +384,8 @@ Dictionary PlayerTools::request(const Dictionary &command) {
     if (action == "cancel_search") { search_busy = false; discovery_tasks.clear(); working_candidates.clear(); working_locations.clear(); discovery_seen.clear(); return search_results(); }
     if (action == "reset_search") {
         search_busy = false; discovery_tasks.clear(); working_candidates.clear(); working_locations.clear(); discovery_seen.clear(); result_page = 0;
-        number_candidates.clear(); candidate_locations.clear(); search_history.clear(); search_started = false; search_steps = 0; candidate_truncated = false; candidate_present_types = 0;
+        number_candidates.clear(); candidate_locations.clear(); search_history.clear(); search_started = false; search_steps = 0;
+        candidate_limits = 0; candidate_unavailable = 0; candidate_extended = false; candidate_present_types = 0;
         return search_results();
     }
     if (action == "undo_search") {
@@ -392,6 +394,7 @@ Dictionary PlayerTools::request(const Dictionary &command) {
         if (search_history.size() == 0) return failure("There is no earlier refinement to restore.");
         SearchSnapshot previous = search_history[search_history.size() - 1]; search_history.resize(search_history.size() - 1);
         number_candidates = previous.candidates; candidate_filter = previous.filter; candidate_kind = previous.kind; search_steps = previous.steps; candidate_present_types = previous.types;
+        candidate_unavailable = previous.unavailable;
         return search_results();
     }
     if (action == "read") {
@@ -643,10 +646,25 @@ bool PlayerTools::indexed_match(const IndexedValue &candidate, const Variant &va
 }
 void PlayerTools::collect_indexed(const IndexedValue &candidate, const Variant &value) {
     if (!indexed_match(candidate, value)) return;
-    if (working_candidates.size() >= 250000) { working_truncated = true; return; }
+    const int max_matches = working_extended ? EXTENDED_MATCHES : STANDARD_MATCHES;
+    if (working_candidates.size() >= max_matches) { working_limits |= MATCH_LIMIT; return; }
     IndexedValue current = candidate; current.before = value;
     working_candidates.push_back(current);
     working_present_types |= 1 << int(value.get_type());
+}
+
+String PlayerTools::scan_limit_message(int limits, bool extended) {
+    String message;
+    if (limits & MATCH_LIMIT) message += extended ? "The 1,000,000-match limit was reached. " : "The 250,000-match limit was reached. ";
+    if (limits & VISIT_LIMIT) message += "The scan reached its inspection limit. ";
+    if (limits & PATH_LIMIT) message += "Some variables were nested too deeply. ";
+    if (limits & QUEUE_LIMIT) message += "Some branches exceeded the traversal budget. ";
+    if (limits & CONTAINER_CHANGED) message += "Some containers changed during capture. Try again with the game paused. ";
+    if (limits & (MATCH_LIMIT | VISIT_LIMIT | PATH_LIMIT | QUEUE_LIMIT)) {
+        message += extended ? "Capture a smaller scene or use a variable name or type filter." :
+                              "Start a new Extended scan, or narrow the scene, name or type before capturing.";
+    }
+    return message.strip_edges();
 }
 
 Dictionary PlayerTools::find_numbers(const Dictionary &command) {
@@ -671,7 +689,8 @@ Dictionary PlayerTools::find_numbers(const Dictionary &command) {
         Dictionary task; task["object"] = object_id(root); task["label"] = String(root->get_path()); task["depth"] = 0;
         discovery_tasks.push_back(task);
     } else working_locations = candidate_locations;
-    working_candidates.clear(); working_index = 0; working_examined = 0; working_present_types = 0;
+    working_candidates.clear(); working_index = 0; working_examined = 0; working_present_types = 0; working_unavailable = 0;
+    working_extended = start ? bool(command.get("extended", false)) : candidate_extended;
     working_kind = kind; working_filter = String(command.get("search", "")).substr(0, 100).strip_edges().to_lower();
     working_scope = scope; working_comparison = comparison; working_expected = expected;
     working_name_spans = working_filter.find(".") >= 0 || working_filter.find("/") >= 0 || working_filter.find("[") >= 0;
@@ -689,13 +708,15 @@ Dictionary PlayerTools::find_numbers(const Dictionary &command) {
 #else
     expected_float = expected_float_valid ? expected.to_double() : 0;
 #endif
-    search_busy = true; search_discovery = start; working_truncated = start ? false : candidate_truncated;
+    search_busy = true; search_discovery = start; working_limits = start ? 0 : candidate_limits;
     return continue_search();
 }
 
 Dictionary PlayerTools::continue_search(bool progress_only) {
     if (!search_busy) return search_results();
     const uint64_t started = OS::get_singleton()->get_ticks_usec();
+    const int max_visits = working_extended ? 5000000 : 1000000;
+    const int max_path = working_extended ? EXTENDED_PATH : STANDARD_PATH;
     int processed = 0;
     int cached_location = -1; Variant cached_value;
     while (processed++ < 512 && OS::get_singleton()->get_ticks_usec() - started < 8000) {
@@ -703,25 +724,37 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
             if (working_index >= number_candidates.size()) break;
             const IndexedValue &candidate = number_candidates[working_index++]; working_examined++;
             Variant value; if (indexed_value(candidate, candidate_locations, value, &cached_location, &cached_value)) collect_indexed(candidate, value);
+            else working_unavailable++;
             continue;
         }
         if (discovery_tasks.size() == 0) break;
+        if (working_limits & MATCH_LIMIT) { discovery_tasks.clear(); break; }
+        if (working_examined >= max_visits) { working_limits |= VISIT_LIMIT; discovery_tasks.clear(); break; }
         int last = discovery_tasks.size() - 1;
         Dictionary task = discovery_tasks[last]; discovery_tasks.resize(last);
-        if (++working_examined > 1000000 || working_candidates.size() >= 250000) { working_truncated = true; discovery_tasks.clear(); break; }
+        working_examined++;
         Object *owner = live_object(parse_id(task.get("object", "")));
         if (!owner) continue;
         Node *node = Object::cast_to<Node>(owner);
         if (node && !node->is_inside_tree()) continue;
         String label = task.get("label", ""); int depth = task.get("depth", 0);
         if (!task.has("path")) {
-            if (!discovery_seen.insert(uint64_t(owner->get_instance_id())).second) continue;
-            if (node) {
-                for (int i = node->get_child_count() - 1; i >= 0; i--) {
-                    if (discovery_tasks.size() >= 50000) { working_truncated = true; break; }
-                    Node *child = node->get_child(i);
-                    Dictionary next; next["object"] = object_id(child); next["label"] = String(child->get_path()); next["depth"] = 0; discovery_tasks.push_back(next);
+            if (task.has("childIndex")) {
+                const int child_index = task["childIndex"];
+                if (!node || child_index >= node->get_child_count()) continue;
+                if (child_index + 1 < node->get_child_count()) {
+                    task["childIndex"] = child_index + 1;
+                    discovery_tasks.push_back(task);
                 }
+                Node *child = node->get_child(child_index);
+                Dictionary next; next["object"] = object_id(child); next["label"] = String(child->get_path()); next["depth"] = 0;
+                discovery_tasks.push_back(next);
+                continue;
+            }
+            if (!discovery_seen.insert(uint64_t(owner->get_instance_id())).second) continue;
+            if (node && node->get_child_count() > 0) {
+                task["childIndex"] = 0;
+                discovery_tasks.push_back(task);
             }
             ScriptInstance *instance = owner->get_script_instance();
             if (!instance) continue;
@@ -734,7 +767,7 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
                         const bool matches = (label + "." + String(info.name)).to_lower().find(working_filter) >= 0;
                         if (matches != (pass == 1)) continue;
                     }
-                    if (discovery_tasks.size() >= 50000) { working_truncated = true; break; }
+                    if (discovery_tasks.size() >= MAX_PENDING_TASKS) { working_limits |= QUEUE_LIMIT; break; }
                     Array path; Dictionary step; step["kind"] = "property"; step["name"] = String(info.name); path.push_back(step);
                     Dictionary next; next["object"] = task["object"]; next["path"] = path; next["label"] = label + "." + String(info.name); next["depth"] = depth; discovery_tasks.push_back(next);
                 }
@@ -743,16 +776,23 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
         }
         Array path = task["path"]; Variant value; String error;
         const uint64_t id = parse_id(task["object"]);
-        if (!resolve_path(id, path, owner, value, error)) continue;
-        if (task.has("containerType") && int(task["containerType"]) != int(value.get_type())) { working_truncated = true; continue; }
+        if (!resolve_path(id, path, owner, value, error)) {
+            if (task.has("containerType")) working_limits |= CONTAINER_CHANGED;
+            continue;
+        }
+        if (task.has("containerType") && int(task["containerType"]) != int(value.get_type())) { working_limits |= CONTAINER_CHANGED; continue; }
         if (value.get_type() == Variant::OBJECT) {
-            if (depth >= 8) { working_truncated = true; continue; }
+            if (depth >= max_path) { working_limits |= PATH_LIMIT; continue; }
 #if VERSION_MAJOR >= 4
             Object *child = value.get_validated_object();
 #else
             Object *child = live_object(value.get_object_instance_id());
 #endif
-            if (child && discovery_tasks.size() < 50000) { Dictionary next; next["object"] = object_id(child); next["label"] = label; next["depth"] = depth + 1; discovery_tasks.push_back(next); }
+            if (child && (child->get_script_instance() || Object::cast_to<Node>(child))) {
+                if (discovery_tasks.size() >= MAX_PENDING_TASKS) { working_limits |= QUEUE_LIMIT; continue; }
+                Dictionary next; next["object"] = object_id(child); next["label"] = label; next["depth"] = depth + 1;
+                discovery_tasks.push_back(next);
+            }
             continue;
         }
         if (!search_scalar(value.get_type()) && value.get_type() != Variant::DICTIONARY && value.get_type() != Variant::ARRAY) continue;
@@ -764,21 +804,24 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
         if (search_scalar(value.get_type())) {
             IndexedValue candidate; candidate.location = location; candidate.before = value; collect_indexed(candidate, value); continue;
         }
-        if (depth >= 8 || path.size() >= 8) { working_truncated = true; continue; }
+        if (path.size() >= max_path) { working_limits |= PATH_LIMIT; continue; }
         Dictionary dictionary; Array array;
         const bool is_dictionary = value.get_type() == Variant::DICTIONARY;
         if (is_dictionary) dictionary = value; else array = value;
         const int count = is_dictionary ? dictionary.size() : array.size();
         int cursor = task.get("cursor", 0), initial_cursor = cursor;
         Variant after = task.get("after", Variant()), last_key = after;
-        if (is_dictionary && task.has("after") && !dictionary.has(after)) { working_truncated = true; continue; }
+        if (is_dictionary && task.has("after") && !dictionary.has(after)) { working_limits |= CONTAINER_CHANGED; continue; }
         const Variant *key = is_dictionary ? dictionary.next(task.has("after") ? &after : nullptr) : nullptr;
         Array children;
         // Index scalar entries in place. Share the container's path/label once,
         // rather than allocating a Dictionary, full path and label per value.
         for (int i = 0; i < 64 && cursor < count && processed < 512 && OS::get_singleton()->get_ticks_usec() - started < 8000; i++) {
             processed++;
-            if (++working_examined > 1000000 || working_candidates.size() >= 250000 || discovery_tasks.size() + children.size() + 1 >= 50000) { working_truncated = true; cursor = count; break; }
+            if (working_limits & MATCH_LIMIT) break;
+            if (working_examined >= max_visits) { working_limits |= VISIT_LIMIT; break; }
+            if (discovery_tasks.size() + children.size() + 1 >= MAX_PENDING_TASKS) { working_limits |= QUEUE_LIMIT; cursor = count; break; }
+            working_examined++;
             IndexedValue candidate; candidate.location = location; Variant child_value;
             if (is_dictionary) {
                 if (!key) { cursor = count; break; }
@@ -788,13 +831,14 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
                 candidate.key = last_key; child_value = dictionary[last_key];
             } else { candidate.step = ARRAY_ELEMENT; candidate.key = cursor; child_value = array[cursor++]; }
             if (search_scalar(child_value.get_type())) { candidate.before = child_value; collect_indexed(candidate, child_value); continue; }
+            if (child_value.get_type() != Variant::OBJECT && child_value.get_type() != Variant::DICTIONARY && child_value.get_type() != Variant::ARRAY) continue;
             Dictionary step;
             step["kind"] = candidate.step == ARRAY_ELEMENT ? "array" : (candidate.step == INTEGER_KEY ? "dictionary_int" : "dictionary");
             if (candidate.step == ARRAY_ELEMENT) step["index"] = candidate.key; else step["name"] = String(candidate.key);
             Array nested = path.duplicate(); nested.push_back(step);
             Dictionary next; next["object"] = task["object"]; next["path"] = nested; next["label"] = indexed_label(candidate, working_locations); next["depth"] = depth + 1; children.push_back(next);
         }
-        if (cursor < count && discovery_tasks.size() + children.size() < 50000) {
+        if (cursor < count && !(working_limits & (VISIT_LIMIT | MATCH_LIMIT)) && discovery_tasks.size() + children.size() < MAX_PENDING_TASKS) {
             Dictionary resume = task.duplicate(); resume["cursor"] = cursor; resume["containerType"] = int(value.get_type()); resume["location"] = location;
             if (is_dictionary && (cursor > initial_cursor || task.has("after"))) resume["after"] = last_key;
             discovery_tasks.push_back(resume);
@@ -805,11 +849,11 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
     if (complete) {
         if (search_discovery) { search_history.clear(); search_steps = 0; }
         else {
-            SearchSnapshot previous; previous.candidates = number_candidates; previous.filter = candidate_filter; previous.kind = candidate_kind; previous.steps = search_steps; previous.types = candidate_present_types;
+            SearchSnapshot previous; previous.candidates = number_candidates; previous.filter = candidate_filter; previous.kind = candidate_kind; previous.steps = search_steps; previous.types = candidate_present_types; previous.unavailable = candidate_unavailable;
             search_history.push_back(previous); search_steps++;
             int history_rows = 0;
             for (int i = 0; i < search_history.size(); i++) history_rows += search_history[i].candidates.size();
-            while (search_history.size() > 1 && (history_rows > 250000 || search_history.size() > 8)) {
+            while (search_history.size() > 1 && (history_rows > STANDARD_MATCHES || search_history.size() > 8)) {
                 history_rows -= search_history[0].candidates.size();
                 for (int i = 1; i < search_history.size(); i++) search_history.write[i - 1] = search_history[i];
                 search_history.resize(search_history.size() - 1);
@@ -819,7 +863,8 @@ Dictionary PlayerTools::continue_search(bool progress_only) {
         candidate_locations = working_locations; working_locations = Vector<IndexedLocation>();
         candidate_present_types = working_present_types;
         candidate_kind = working_kind; candidate_filter = working_filter; candidate_scope = working_scope;
-        candidate_truncated = working_truncated; search_started = true; search_busy = false; result_page = 0; discovery_seen.clear();
+        candidate_extended = working_extended; candidate_limits = working_limits; candidate_unavailable = working_unavailable;
+        search_started = true; search_busy = false; result_page = 0; discovery_seen.clear();
     }
     return search_results(!progress_only || !search_busy);
 }
@@ -852,7 +897,11 @@ Dictionary PlayerTools::search_results(bool include_rows) {
     if (include_rows) result["rows"] = displayed;
     result["searchStarted"] = search_started; result["searchKind"] = candidate_kind; result["searchFilter"] = candidate_filter; result["searchScope"] = candidate_scope;
     result["candidateCount"] = candidates.size(); result["staleCount"] = stale; result["searchSteps"] = search_steps;
-    result["searchUndoCount"] = search_history.size(); result["truncated"] = preview ? working_truncated : candidate_truncated;
+    const int limits = preview ? working_limits : candidate_limits;
+    result["searchUndoCount"] = search_history.size(); result["truncated"] = limits != 0;
+    result["searchExtended"] = preview ? working_extended : candidate_extended;
+    result["unavailableCount"] = preview ? 0 : candidate_unavailable;
+    if (limits) result["scanLimitReason"] = scan_limit_message(limits, preview ? working_extended : candidate_extended);
     result["searching"] = search_busy; result["examined"] = working_examined; result["workingMatches"] = working_candidates.size(); result["searchDiscovery"] = preview;
     result["page"] = page; result["pageCount"] = page_count; result["undoCount"] = history.size();
     const int types = preview ? working_present_types : candidate_present_types;
@@ -966,6 +1015,7 @@ Dictionary PlayerTools::scene_changes(const Dictionary &command) {
         activity_ready = false; activity_comparing = false; activity_changes.clear(); activity_working_changes.clear(); activity_page = 0; activity_stale = 0;
         Dictionary request; request["action"] = "find_numbers"; request["kind"] = "any"; request["comparison"] = "any";
         request["scope"] = command.get("scope", ""); request["search"] = command.get("search", "");
+        request["extended"] = command.get("extended", false);
         Dictionary response = activity_index->find_numbers(request);
         if (!bool(response.get("ok", false))) { activity_index.unref(); return response; }
     }
@@ -1007,7 +1057,9 @@ Dictionary PlayerTools::scene_changes(const Dictionary &command) {
     Dictionary result; result["ok"] = true; result["rows"] = displayed;
     result["snapshotCount"] = activity_ready ? activity_index->number_candidates.size() : activity_index->working_candidates.size();
     result["changedCount"] = changes.size(); result["staleCount"] = activity_stale;
-    result["truncated"] = activity_ready ? activity_index->candidate_truncated : activity_index->working_truncated;
+    const int limits = activity_ready ? activity_index->candidate_limits : activity_index->working_limits;
+    result["truncated"] = limits != 0;
+    if (limits) result["scanLimitReason"] = scan_limit_message(limits, activity_ready ? activity_index->candidate_extended : activity_index->working_extended);
     result["searching"] = !activity_ready || activity_comparing; result["searchDiscovery"] = !activity_ready;
     result["examined"] = activity_ready ? activity_cursor : activity_index->working_examined;
     result["page"] = activity_page; result["pageCount"] = pages; return result;

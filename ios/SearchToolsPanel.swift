@@ -16,6 +16,7 @@ struct SearchToolsPanel: View {
                     Text("Any").tag("any"); Text("Number").tag("number")
                     Text("Boolean").tag("bool"); Text("Text").tag("string")
                 }
+                ScanCoveragePicker(extended: $state.extendedSearch).disabled(state.searching)
                 Picker("Value", selection: $state.comparison) {
                     Text("Any value").tag("any"); Text("Equals").tag("exact")
                     if state.hasSearch {
@@ -60,7 +61,14 @@ struct SearchToolsPanel: View {
                 Button("Refresh Values") { refresh(page: state.page) }
                 Text("Close tools to play, then narrow by Changed, Increased or Decreased. A paused game usually has no new changes.").font(.caption).foregroundColor(.secondary)
                 if state.truncated {
-                    Label("Incomplete scan: a safety budget or path depth was reached. Use a scene scope or a more specific filter and start a new search.", systemImage: "exclamationmark.triangle").font(.caption).foregroundColor(.orange)
+                    Label(state.scanLimitReason ?? "Scan incomplete. Try Extended coverage or a more specific scope.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundColor(.orange)
+                }
+                if state.unavailableCount > 0 {
+                    Text("\(state.unavailableCount) previous candidates disappeared or changed type before the comparison.").font(.caption).foregroundColor(.secondary)
+                }
+                if state.hasSearch && !state.searching {
+                    Button("Clear Search & Free Memory") { state.receive(ToolsBridge.send(["action": "reset_search"])) }
                 }
             }
             if state.hasSearch || state.searching && !state.rows.isEmpty {
@@ -104,7 +112,22 @@ struct SearchToolsPanel: View {
         if start { state.comparison = comparison }
         state.receive(ToolsBridge.send(["action": start ? "find_numbers" : "refine_numbers", "kind": state.kind,
                                        "comparison": comparison, "value": state.encodedValue,
-                                       "search": state.query, "scope": state.scope]))
+                                       "search": state.query, "scope": state.scope, "extended": state.extendedSearch]))
+    }
+}
+
+struct ScanCoveragePicker: View {
+    @Binding var extended: Bool
+
+    var body: some View {
+        Picker("Scan coverage", selection: $extended) {
+            Text("Standard").tag(false)
+            Text("Extended").tag(true)
+        }
+        if extended {
+            Text("The next capture can keep up to 1 million matches and follows deeper paths. It takes longer and uses more memory.")
+                .font(.caption).foregroundColor(.secondary)
+        }
     }
 }
 

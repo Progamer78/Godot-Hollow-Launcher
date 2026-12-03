@@ -180,6 +180,16 @@ struct GameScreen: View {
             controllerInput.configure(profile.controller,active:launchReady && !editing && !menuOpen && !showingTools && !showingKeyboard && !showingController && !showingGestures,view:session.controller.view)
             if launchReady {
                 _ = ToolsBridge.send(["action": "tick"])
+                if !showingTools && !editing && !showingKeyboard && !showingController && !showingGestures {
+                    let changed = toolsState.sampleWatches { stat in
+                        guard let target = ToolsBridge.target(stat) else { return nil }
+                        return ToolsBridge.send(["action": "read", "target": target]).rows?.first
+                    }
+                    if changed && toolsState.openToolsOnChange {
+                        toolsState.tab = "console"
+                        menuOpen = false; showingTools = true
+                    }
+                }
             }
             if now.timeIntervalSince(lastTick) >= 1 {
                 lastTick = now
@@ -190,10 +200,16 @@ struct GameScreen: View {
                     pinnedReadouts = pinMonitor.poll(pins)
                 }
                 if !launchReady, status.ready == true {
-                    launchReady = true; library.journal(session.game, status: "running"); library.markPlayed(session.id)
+                    launchReady = true; library.journal(session.game, status: "running")
+                    library.markPlayed(session.id, launchSettings: WorkingLaunchSettings(session.game))
                     if let fps = session.game.frameLimit, fps != 0 { _ = ToolsBridge.send(["action": "options", "fps": fps]) }
                 }
-                if debuggingInput { inputStatus = "Keys: \(GameInput.debugKeys.sorted().joined(separator: ", "))\nAxes: \(GameInput.axes.sorted { $0.key < $1.key }.map { "\($0.key)=\(String(format: "%.2f", $0.value))" }.joined(separator: " "))\n\(status.message ?? "loading")" }
+            }
+            if debuggingInput {
+                let keys = GameInput.debugKeys.sorted().joined(separator: ", ")
+                let axes = GameInput.axes.sorted { $0.key < $1.key }.map { "\($0.key)=\(String(format: "%.2f", $0.value))" }.joined(separator: " ")
+                let mouse = GameInput.mouseButtons.sorted().map(GameInput.mouseName).joined(separator: ", ")
+                inputStatus = "Keys: \(keys)\nAxes: \(axes)\nMouse held: \(mouse)\n\(GameInput.pointerMotion) · \(GameInput.lastMouseEvent)"
             }
         }
         .sheet(item: $selected) { button in
@@ -326,8 +342,8 @@ struct GameScreen: View {
                                 menuOpen = false
                             }
                         }
-                        Button("Scroll ↑") { PlayerRuntime.scrollMouse(1) }
-                        Button("Scroll ↓") { PlayerRuntime.scrollMouse(-1) }
+                        Button("Scroll ↑") { GameInput.scroll(1) }
+                        Button("Scroll ↓") { GameInput.scroll(-1) }
                     }
                     HStack(spacing: 12) {
                         KeySurface(title: "Left Click", key: "Mouse Left").frame(width: 84, height: 44)

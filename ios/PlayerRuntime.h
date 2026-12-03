@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)configureController:(BOOL)enabled;
 + (nullable UIViewController *)startPack:(NSString *)packPath
                                savePath:(NSString *)savePath
+                            contentPath:(NSString *)contentPath
                                renderer:(NSString *)renderer
                             engineMajor:(NSInteger)major
                             orientation:(NSString *)orientation

@@ -182,7 +182,7 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
     }
     private func sendWheel(_ delta: CGFloat) {
         let steps = wheel.steps(delta: Double(delta), profile: gestureProfile)
-        for _ in 0..<abs(steps) { PlayerRuntime.scrollMouse(steps > 0 ? 1 : -1) }
+        for _ in 0..<abs(steps) { GameInput.scroll(steps > 0 ? 1 : -1) }
     }
     private func inScrollStrip(_ point: CGPoint) -> Bool {
         guard mode == "trackpad", let edge = gestureProfile.edgeScroll else { return false }
@@ -216,7 +216,7 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
     }
     func stop() { cancelTouch(); displayLink?.invalidate(); displayLink = nil }
     @objc func cancelTouch() {
-        if let button = heldButton { PlayerRuntime.setMouseButton(button, pressed: false) }
+        if let button = heldButton { GameInput.mouseButton(button, pressed: false) }
         heldButton = nil
         dragActive = false
         tracking = false
@@ -269,12 +269,12 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         cameraTouch = inCameraArea(last)
         if cameraTouch {
             heldButton = gestureProfile.cameraMouseButton
-            if let button = heldButton { PlayerRuntime.setMouseButton(button, pressed: true) }
+            if let button = heldButton { GameInput.mouseButton(button, pressed: true) }
             return
         }
         if mode == "direct" && !PlayerRuntime.mouseCaptured() {
-            PlayerRuntime.moveMouse(last, from: self, relative: false)
-            PlayerRuntime.setMouseButton(1, pressed: true)
+            GameInput.moveMouse(last, from: self, relative: false)
+            GameInput.mouseButton(1, pressed: true)
             heldButton = 1
         }
     }
@@ -294,9 +294,9 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
                 let delta = CGPoint(x: point.x - dragOrigin.x, y: point.y - dragOrigin.y)
                 if !dragActive && hypot(point.x - secondOrigin.x, point.y - secondOrigin.y) >= 6 {
                     dragActive = true; heldButton = gestureProfile.dragMouseButton
-                    PlayerRuntime.setMouseButton(gestureProfile.dragMouseButton, pressed: true)
+                    GameInput.mouseButton(gestureProfile.dragMouseButton, pressed: true)
                 }
-                if dragActive { PlayerRuntime.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity), from: self, relative: true) }
+                if dragActive { GameInput.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity), from: self, relative: true) }
                 dragOrigin = point
             }
             return
@@ -306,14 +306,14 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         let point = touch.location(in: self)
         let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
         distance += hypot(delta.x, delta.y)
-        if mode == "direct" && !PlayerRuntime.mouseCaptured() { PlayerRuntime.moveMouse(point, from: self, relative: false) }
-        else { PlayerRuntime.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity), from: self, relative: true) }
+        if mode == "direct" && !PlayerRuntime.mouseCaptured() { GameInput.moveMouse(point, from: self, relative: false) }
+        else { GameInput.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity), from: self, relative: true) }
         last = point
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let edge = edgeTouch, touches.contains(edge) { edgeTouch = nil; wheel.reset() }
         if dragEnabled, let second = secondTouch, touches.contains(second) {
-            if let button = heldButton { PlayerRuntime.setMouseButton(button, pressed: false) }
+            if let button = heldButton { GameInput.mouseButton(button, pressed: false) }
             heldButton = nil; dragActive = false; secondTouch = nil
             distance = max(8, distance)
         }
@@ -322,16 +322,16 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
             secondDistance = max(secondDistance, hypot(final.x - secondOrigin.x, final.y - secondOrigin.y))
             if tracking, let primary = primaryTouch, primary.phase != .ended, primary.phase != .cancelled,
                secondDistance <= 12, second.timestamp - secondStarted <= 0.5, let button = gestureProfile.secondFingerButton {
-                PlayerRuntime.setMouseButton(button, pressed: true)
-                PlayerRuntime.setMouseButton(button, pressed: false)
+                GameInput.mouseButton(button, pressed: true)
+                GameInput.mouseButton(button, pressed: false)
             }
             secondTouch = nil
         }
         guard let primary = primaryTouch, touches.contains(primary) else { return }
         guard tracking else { return }
         if !cameraTouch && heldButton == nil && distance < 8 {
-            PlayerRuntime.setMouseButton(1, pressed: true)
-            PlayerRuntime.setMouseButton(1, pressed: false)
+            GameInput.mouseButton(1, pressed: true)
+            GameInput.mouseButton(1, pressed: false)
         }
         cancelTouch()
     }

@@ -96,7 +96,7 @@ struct GameTools: View {
             Button("Enable Editing for This Tools Session") { editingAllowed = true; skippedBackup = true; backupFailure = nil }
         } message: { Text("No new save backup was created. Edits and console commands can change game progress. Continue only if you are comfortable using your existing saves and backups. This choice does not change your backup preferences.") }
         .sheet(item: $selected) { stat in
-            StatEditor(stat: stat, gameID: gameID) {
+            StatEditor(stat: stat, gameID: gameID, onWatch: { state.watch($0) }) {
                 refreshFreezes()
                 refreshSearch()
             }
@@ -209,6 +209,28 @@ struct GameTools: View {
 
     private var consoleView: some View {
         List {
+            Section(header: Text("Variable Watchpoints")) {
+                Toggle("Open Game Tools when a value changes", isOn: $state.openToolsOnChange)
+                Text("Choose Watch Changes in a variable's editor, then play. Watches check live values five times per second and expire when their objects leave the scene.").font(.caption)
+                ForEach(state.watchedVariables) { stat in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(stat.label).font(.caption)
+                            Text(stat.value).font(.system(.caption, design: .monospaced))
+                        }
+                        Spacer()
+                        Button("Remove") { state.removeWatch(stat) }.buttonStyle(BorderlessButtonStyle())
+                    }
+                }
+                if !state.watchEvents.isEmpty { Button("Clear Change History", action: state.clearWatchEvents) }
+                ForEach(state.watchEvents) { change in
+                    VStack(alignment: .leading) {
+                        Text(change.label).font(.caption)
+                        Text("\(change.before) → \(change.after)").font(.system(.caption, design: .monospaced))
+                        Text(change.date, style: .time).font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+            }
             Section(header: Text("Runtime")) {
                 Picker("Frame cap", selection: Binding(get: { library.games.first { $0.id == gameID }?.frameLimit ?? 0 }, set: { fps in
                     let reply = ToolsBridge.send(["action": "options", "fps": fps]); status = reply.message ?? ""
@@ -279,6 +301,7 @@ private struct SavedPinEditor: View {
 private struct StatEditor: View {
     let stat: ToolStat
     let gameID: UUID
+    let onWatch: (ToolStat) -> Bool
     let onApplied: () -> Void
     @EnvironmentObject private var library: GameLibrary
     @Environment(\.presentationMode) private var presentation
@@ -286,8 +309,8 @@ private struct StatEditor: View {
     @State private var error: String?
     @State private var nickname = ""
     @State private var frozen = false
-    init(stat: ToolStat, gameID: UUID, onApplied: @escaping () -> Void) {
-        self.stat = stat; self.gameID = gameID; self.onApplied = onApplied; _value = State(initialValue: stat.value)
+    init(stat: ToolStat, gameID: UUID, onWatch: @escaping (ToolStat) -> Bool, onApplied: @escaping () -> Void) {
+        self.stat = stat; self.gameID = gameID; self.onWatch = onWatch; self.onApplied = onApplied; _value = State(initialValue: stat.value)
     }
     var body: some View {
         NavigationView {
@@ -295,6 +318,14 @@ private struct StatEditor: View {
                 Section(header: Text("Variable")) {
                     Text(stat.label).font(.caption)
                     Text("Current: \(stat.value)").font(.system(.body, design: .monospaced))
+                    Button("Watch Changes") {
+                        guard let target = ToolsBridge.target(stat),
+                              let live = ToolsBridge.send(["action": "read", "target": target]).rows?.first else {
+                            error = "This variable is no longer available."; return
+                        }
+                        if onWatch(live) { presentation.wrappedValue.dismiss() }
+                        else { error = "Remove a watch before adding another. Eight variables can be watched at a time." }
+                    }
                     if frozen {
                         Label("Frozen", systemImage: "snowflake").foregroundColor(.blue)
                         Button("Unfreeze This Variable") {

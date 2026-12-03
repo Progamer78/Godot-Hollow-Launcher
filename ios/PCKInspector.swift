@@ -13,6 +13,7 @@ struct PackInfo: Codable, Equatable {
     var encryptedFileCount: Int? = nil
     var encryptedDirectory: Bool? = nil
     var requiresDotnet: Bool? = nil
+    var steamStartup: Bool? = nil
     var needsKey: Bool { (encryptedScriptCount ?? 0) > 0 || (encryptedFileCount ?? 0) > 0 || encryptedDirectory == true }
     var version: String { "\(major).\(minor).\(patch)" }
 }
@@ -52,7 +53,7 @@ enum PackError: LocalizedError {
 // Implements PackedSourcePCK::try_open_pack in the pinned official engine.
 // Inspect only the header and directory; game assets are never extracted.
 enum PCKInspector {
-    static func inspect(_ url: URL, decryptScript: ((Data) throws -> Data)? = nil, decryptBlock: ((Data, Bool) throws -> Data)? = nil, allowDotnet: Bool = DotnetRuntime.bundled, externalAssembly: Bool = false) throws -> PackInfo {
+    static func inspect(_ url: URL, decryptScript: ((Data) throws -> Data)? = nil, decryptBlock: ((Data, Bool) throws -> Data)? = nil, allowDotnet: Bool = DotnetRuntime.bundled, externalAssembly: Bool = false, legacyEmbeddedBase: UInt64? = nil) throws -> PackInfo {
         let file = try PackReader(url)
         var reader = file
         let packSize = file.size
@@ -68,6 +69,7 @@ enum PCKInspector {
             guard flags & 4 == 0 else { throw PackError.invalid("Sparse packs require external files; import a complete standalone pack.") }
             if flags & 1 != 0 && (major != 4 || decryptBlock == nil) { throw PackError.encryptedPack(major: major) }
             base = try reader.u64()
+            if let legacyBase = legacyEmbeddedBase, format == 2, major == 4, minor <= 1, flags == 0 { base = legacyBase }
         }
         if format >= 3 {
             let directoryOffset = try reader.u64()
@@ -89,6 +91,7 @@ enum PCKInspector {
         }
         var names = Set<String>(), hasProject = false
         var binarySettings: PackAsset?
+        var steamScript: PackAsset?
         var ranges: [(UInt64, UInt64)] = []
         var nativeFiles: [String] = []
         var encryptedScripts = 0
@@ -124,6 +127,7 @@ enum PCKInspector {
             if encrypted { encryptedFiles.append(asset) }
             hasProject = hasProject || path == "project.binary" || path == "project.godot"
             if path == "project.binary" { binarySettings = asset }
+            if path == "scripts/Steam.gd" { steamScript = asset }
             if path == "project.godot", size == 0 { throw PackError.invalid("Empty project settings file.") }
             let ext = (path as NSString).pathExtension.lowercased()
             if ext == "gde" {
@@ -191,6 +195,15 @@ enum PCKInspector {
             guard asset.size >= 4 else { throw PackError.invalid("Truncated project.binary.") }
             guard try readAsset(asset, limit: 64 * 1024 * 1024, prefix: 4) == Data("ECFG".utf8) else { throw PackError.invalid("Invalid project.binary signature.") }
         }
+        var steamStartup: Bool?
+        if let settings = binarySettings, let script = steamScript, settings.size <= 512 * 1024, script.size <= 256 * 1024 {
+            let project = try readAsset(settings, limit: 512 * 1024)
+            let source = try readAsset(script, limit: 256 * 1024)
+            if project.range(of: Data("*res://scripts/Steam.gd".utf8)) != nil,
+               source.range(of: Data("Steam.steamInit(".utf8)) != nil {
+                steamStartup = true
+            }
+        }
         if flags & 1 == 0 && !encryptedFiles.isEmpty && !verifiedEncryptedFile {
             guard let sample = encryptedFiles.first(where: { $0.size <= 64 * 1024 * 1024 }) else { throw PackError.invalid("No encrypted asset fits the 64 MB key-validation budget. Import an unencrypted export.") }
             _ = try readAsset(sample, limit: 64 * 1024 * 1024)
@@ -203,7 +216,7 @@ enum PCKInspector {
             }
             guard hasManagedAssembly || externalAssembly else { throw PackError.invalid("This C# export keeps its compiled game assembly outside the PCK. Import the complete game ZIP including its data_ folder, or use a complete Android APK.") }
         }
-        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: dotnetExample == nil ? nil : true)
+        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: dotnetExample == nil ? nil : true, steamStartup: steamStartup)
     }
 }
 

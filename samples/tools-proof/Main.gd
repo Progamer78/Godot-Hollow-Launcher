@@ -371,8 +371,45 @@ func run_checks():
     check(narrowed_false.candidateCount == 2 and narrowed_false.searchTypes == ["bool"], "Boolean false narrowing works from a mixed candidate pool")
     var mixed_undo = tools.request({"action":"undo_search"})
     check(mixed_undo.candidateCount == 7 and mixed_undo.searchTypes.size() == 3, "undo restores mixed type availability")
+    verify_extended_search()
     print("PLAYER_TOOLS_PROOF PASS checks=", checks)
     get_tree().quit()
+
+func verify_extended_search():
+    search_fixture.resize(300001)
+    for i in range(search_fixture.size()):
+        search_fixture[i] = 0
+    var standard = benchmark_search({"action":"find_numbers","kind":"number","comparison":"any","search":"search_fixture"}, "standard coverage reports a capped broad baseline")
+    check(standard.candidateCount == 250000 and standard.truncated and standard.scanLimitReason.find("250,000") >= 0, "standard scan reports the actual match cutoff")
+    var extended = benchmark_search({"action":"find_numbers","kind":"number","comparison":"any","search":"search_fixture","extended":true}, "extended coverage keeps 300001 values")
+    check(extended.candidateCount == 300001 and extended.searchExtended and not extended.truncated, "extended coverage retains candidates beyond 250000")
+    var snapshot = complete_activity({"action":"capture_activity","search":"search_fixture","extended":true})
+    check(snapshot.snapshotCount == 300001 and not snapshot.truncated, "scene snapshot uses the extended coverage too")
+    search_fixture[300000] = 17
+    search_fixture[299999] = null
+    var narrowed = benchmark_search({"action":"refine_numbers","kind":"number","comparison":"changed"}, "changed value past 250000")
+    check(narrowed.candidateCount == 1 and narrowed.rows[0].label.ends_with("[300000]"), "narrowing finds a change past the former cutoff")
+    check(narrowed.searchExtended and narrowed.unavailableCount == 1 and not narrowed.truncated, "refinements retain coverage and report unavailable values across all pages")
+    var comparison = complete_activity({"action":"compare_activity"})
+    check(comparison.changedCount == 1 and comparison.staleCount == 1 and comparison.rows[0].value == "17", "scene comparison sees the same late change and stale candidate")
+    tools.request({"action":"clear_activity"})
+    tools.request({"action":"reset_search"})
+    search_fixture.clear()
+    var leaf = {"deep_counter":12}
+    var branch = leaf
+    for i in range(12):
+        branch = {"branch":branch}
+    search_dictionary = branch
+    var shallow = complete_search({"action":"find_numbers","kind":"number","comparison":"any","search":"deep_counter"})
+    check(shallow.candidateCount == 0 and shallow.truncated and shallow.scanLimitReason.find("nested") >= 0, "standard scan reports a depth omission")
+    var deep = complete_search({"action":"find_numbers","kind":"number","comparison":"any","search":"deep_counter","extended":true})
+    check(deep.candidateCount == 1 and deep.rows[0].path.size() > 8 and not deep.truncated, "extended scan resolves a deeply nested field")
+    leaf["deep_counter"] = 13
+    deep = complete_search({"action":"refine_numbers","kind":"number","comparison":"increased"})
+    check(deep.candidateCount == 1 and deep.rows[0].value == "13", "deep fields remain readable and comparable")
+    var edited = tools.request({"action":"edit","target":deep.rows[0],"value":"14"})
+    var refreshed = tools.request({"action":"read","target":deep.rows[0]})
+    check(edited.ok and refreshed.ok and refreshed.rows[0].value == "14", "deep targets can be edited and read")
 
 func complete_search(command):
     var reply = tools.request(command)

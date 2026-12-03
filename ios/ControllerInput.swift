@@ -68,7 +68,7 @@ final class ControllerInput: ObservableObject {
                     }
                 }
                 if mode == "mouse", let view=view, x != 0 || y != 0 {
-                    PlayerRuntime.moveMouse(CGPoint(x:CGFloat(x*profile.mouseSpeed*dt),y:CGFloat(y*profile.mouseSpeed*dt)),from:view,relative:true)
+                    GameInput.moveMouse(CGPoint(x:CGFloat(x*profile.mouseSpeed*dt),y:CGFloat(y*profile.mouseSpeed*dt)),from:view,relative:true)
                 }
             }
         }
@@ -85,12 +85,14 @@ struct ControllerEditor: View {
     @Environment(\.presentationMode) private var presentation
     @State private var available: [String]=[]
     @State private var status="Connect a controller in iOS Settings."
+    @State private var sticks = ""
     private let timer=Timer.publish(every:0.2,on:.main,in:.common).autoconnect()
     var body: some View {
         NavigationView {
             Form {
                 Toggle("Use this controller profile",isOn:$profile.enabled)
                 Text(status).font(.caption)
+                if !sticks.isEmpty { Text(sticks).font(.system(.caption, design: .monospaced)) }
                 Text("When enabled, this profile replaces native controller forwarding. Extra buttons appear only when iOS exposes them independently. Some 8BitDo paddles duplicate standard buttons in firmware.").font(.caption)
                 Section(header:Text("Sticks")) {
                     modePicker("Left stick",mode:$profile.leftMode)
@@ -113,11 +115,16 @@ struct ControllerEditor: View {
             }
         }.navigationViewStyle(StackNavigationViewStyle())
         .onReceive(timer) { _ in
-            guard let c=GCController.controllers().first else { status="No controller connected."; available=[]; return }
+            guard let c=GCController.controllers().first else { status="No controller connected."; available=[]; sticks=""; return }
             let buttons=ControllerSnapshot.buttons(c)
             available=buttons.map { $0.0 }
             let pressed=buttons.filter { $0.1.isPressed }.map { $0.0 }.joined(separator:", ")
             status=(c.vendorName ?? "Controller") + (pressed.isEmpty ? " · Press a button to identify it." : " · "+pressed)
+            if let gamepad = c.extendedGamepad {
+                sticks = String(format: "Left %+.2f, %+.2f    Right %+.2f, %+.2f",
+                    gamepad.leftThumbstick.xAxis.value, gamepad.leftThumbstick.yAxis.value,
+                    gamepad.rightThumbstick.xAxis.value, gamepad.rightThumbstick.yAxis.value)
+            } else { sticks = "" }
         }
     }
     private func modePicker(_ title: String,mode: Binding<String>) -> some View {

@@ -107,7 +107,7 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     }
     controller_override.store(enabled);
 }
-+ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
++ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
     NSAssert([NSThread isMainThread], @"Godot starts on the main thread");
     NSString *reason = nil;
     if (attempted) reason = @"A runtime has already started. Close the app from the app switcher and reopen it to select a game.";
@@ -131,7 +131,6 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     player_save_path = [savePath copy];
     [self recordStartupStage:[NSString stringWithFormat:@"Hollow %@; Godot %ld; requested renderer %@; beginning engine setup", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"development", (long)major, renderer]];
     player_orientation = [orientation copy];
-    NSString *content = [[[savePath stringByDeletingLastPathComponent] stringByDeletingLastPathComponent] stringByAppendingPathComponent:[@"GodotPlayerFiles" stringByAppendingPathComponent:savePath.lastPathComponent]];
     if (![[NSFileManager defaultManager] createDirectoryAtPath:content withIntermediateDirectories:YES attributes:nil error:error] || setenv("HOLLOW_GAME_FILES", content.fileSystemRepresentation, 1) != 0 || chdir(content.fileSystemRepresentation) != 0) {
         if (error && !*error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not open the game's companion files folder."}];
         return nil;

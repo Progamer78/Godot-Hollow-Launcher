@@ -772,6 +772,21 @@ do {
     do { try library.prepare(library.games[0]); fatalError("Backup failure not surfaced before launch") }
     catch { require(error is LaunchPreparationError, "Only optional backup failure offers the launch-without-backup path") }
     try library.prepare(library.games[0], backupBeforeLaunch: false)
+    try FileManager.default.removeItem(at: library.saveURL(game).appendingPathComponent("linked-progress"))
+    library.importPack(URL(fileURLWithPath: "build/proof/counter.pck"), replacing: library.games[0])
+    deadline = Date().addingTimeInterval(10)
+    while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    require(library.pendingImport != nil, "Replacement is staged before keeping a previous version")
+    library.confirmImport(backupSaves: false, retainPrevious: true)
+    deadline = Date().addingTimeInterval(10)
+    while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+    require(library.games.count == 2 && library.games[0].id == game.id, "Replacement retains the old version as an independent entry")
+    let previous = library.games[1]
+    let previousSave = try Data(contentsOf: library.saveURL(previous).appendingPathComponent("progress.sav"))
+    let previousPack = try Data(contentsOf: library.packURL(previous))
+    let beforeUpdate = try Data(contentsOf: fixture)
+    require(previous.id != game.id && previousSave == Data("binary progress".utf8) && previousPack == beforeUpdate,
+            "Keeping a previous version pairs its unchanged pack with an independent copy of the save")
 }
 print("Public release: structured JSON, complete save browser, safe cache links, setup presets and offload/reinstall recovery passed")
 
@@ -796,3 +811,87 @@ do {
     require(!String(decoding: encoded, as: UTF8.self).contains("private note"), "Portable setup does not export library notes")
 }
 print("Portable setup privacy, selective imports, pin identity, merge and runtime validation passed")
+
+do {
+    func little<T: FixedWidthInteger>(_ value: T) -> Data {
+        var encoded = value.littleEndian
+        return withUnsafeBytes(of: &encoded) { Data($0) }
+    }
+    let name = Data("res://project.binary".utf8)
+    let base = UInt64(100 + 36 + name.count)
+    let prefix = Data(repeating: 0, count: 8192)
+    var bytes = Data("GDPC".utf8)
+    for number in [UInt32(2), 4, 1, 1, 0] { bytes.append(little(number)) }
+    bytes.append(little(base + UInt64(prefix.count)))
+    bytes.append(Data(repeating: 0, count: 64))
+    bytes.append(little(UInt32(1)))
+    bytes.append(little(UInt32(name.count))); bytes.append(name)
+    bytes.append(little(UInt64(0))); bytes.append(little(UInt64(4)))
+    bytes.append(Data(repeating: 0, count: 16)); bytes.append(little(UInt32(0)))
+    bytes.append(Data("ECFG".utf8))
+    let original = prefix + bytes + little(UInt64(bytes.count)) + Data("GDPC".utf8)
+    let source = temporary.appendingPathComponent("legacy-absolute.exe")
+    try original.write(to: source)
+    let destination = temporary.appendingPathComponent("legacy-rebased.pck")
+    let note = try PackageImport.prepare(source, destination: destination)
+    let inspected = try PCKInspector.inspect(destination)
+    require(inspected.version == "4.1.1" && note?.contains("corrected") == true, "Older embedded PCKs with EXE-relative assets import")
+    bytes.replaceSubrange(24..<32, with: little(base))
+    let actual = try Data(contentsOf: destination)
+    let unchanged = try Data(contentsOf: source)
+    require(actual == bytes && unchanged == original, "Rebasing modifies only the extracted pack header")
+}
+
+do {
+    let fm = FileManager.default
+    let sourceRoot = temporary.appendingPathComponent("library-transfer-source")
+    let targetRoot = temporary.appendingPathComponent("library-transfer-target")
+    let source = GameLibrary(storageRoot: sourceRoot, savesRoot: sourceRoot.appendingPathComponent("Saves"))
+    let target = GameLibrary(storageRoot: targetRoot, savesRoot: targetRoot.appendingPathComponent("Saves"))
+    var game = Game(id: UUID(), name: "Transfer saves", pack: pack)
+    game.notes = "Private library note"; game.controlProfile = .preset("3D - WASD + camera")
+    let save = source.saveURL(game)
+    try fm.createDirectory(at: save, withIntermediateDirectories: true)
+    try Data("save bytes".utf8).write(to: save.appendingPathComponent("state.sav"))
+    let archive = temporary.appendingPathComponent("whole-library.zip")
+    let skipped = try LibraryArchive.export([game], vault: source.vault, destination: archive)
+    require(skipped.isEmpty, "Library export copies regular save files")
+    let plan = try LibraryArchive.prepareRestore(archive, existing: [], saves: target.saves)
+    let restored = try LibraryArchive.apply(plan, to: target)
+    let data = try Data(contentsOf: target.saveURL(game).appendingPathComponent("state.sav"))
+    require(restored == 1 && target.games[0].id == game.id && target.games[0].isOffloaded && data == Data("save bytes".utf8), "Library restore pairs progress and controls with the original UUID")
+    let again = try LibraryArchive.prepareRestore(archive, existing: [game.id], saves: target.saves)
+    let duplicated = try LibraryArchive.apply(again, to: target)
+    require(duplicated == 0 && target.games.count == 1, "Library restore never overwrites an existing game")
+
+    let baseFolder = source.gameFilesURL(game)
+    try fm.createDirectory(at: baseFolder, withIntermediateDirectories: true)
+    try Data("original".utf8).write(to: baseFolder.appendingPathComponent("map.txt"))
+    let first = GameMod(id: UUID(), name: "A", enabled: true)
+    let second = GameMod(id: UUID(), name: "B", enabled: true)
+    game.mods = [first, second]
+    for mod in [first, second] {
+        let folder = GameMods.modFolder(source, game: game, mod: mod.id)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(mod.name.utf8).write(to: folder.appendingPathComponent("map.txt"))
+    }
+    let conflicts = try GameMods.conflicts(for: game, library: source)
+    let modded = try GameMods.launchFolder(for: game, library: source, clean: false)
+    let clean = try GameMods.launchFolder(for: game, library: source, clean: true)
+    let moddedMap = try String(contentsOf: modded.appendingPathComponent("map.txt"), encoding: .utf8)
+    let originalMap = try String(contentsOf: clean.appendingPathComponent("map.txt"), encoding: .utf8)
+    require(conflicts.count == 1 && moddedMap == "B" && originalMap == "original", "Last enabled mod wins in an isolated copy; Safe Launch keeps original assets")
+}
+
+do {
+    let watchState = GameToolsState()
+    let initial = ToolStat(object: "1", path: [ToolPathStep(kind: "property", name: "coins", index: nil)], label: "coins", type: "int", value: "1")
+    require(watchState.watch(initial), "A live variable can be watched")
+    let changed = watchState.sampleWatches { stat in
+        ToolStat(object: stat.object, path: stat.path, label: stat.label, type: stat.type, value: "2")
+    }
+    require(changed && watchState.watchEvents.first?.before == "1" && watchState.watchEvents.first?.after == "2", "Watching reports previous and current values")
+    require(!watchState.sampleWatches { $0 } && watchState.watchEvents.count == 1, "An unchanged sample does not repeat an event")
+    require(!watchState.sampleWatches { _ in nil } && watchState.watchedVariables.isEmpty, "An unavailable target stops being watched without triggering a pause")
+}
+print("Old embedded pack offsets, library transfers, mod isolation and watchpoint history passed")

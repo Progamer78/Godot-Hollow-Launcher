@@ -23,6 +23,7 @@ struct PlayerRoot: View {
     @State private var picker = false
     @State private var replacement: Game?
     @State private var replacementBackup = true
+    @State private var retainPrevious = false
     @State private var starting = false
     @State private var search = ""
     @State private var favoritesOnly = false
@@ -35,6 +36,7 @@ struct PlayerRoot: View {
     @State private var quickSetupGame: Game?
     @State private var backupRetryGame: Game?
     @State private var backupRetryMessage = ""
+    @State private var backupRetryClean = false
     @State private var showingBackupRetry = false
     @State private var showingGettingStarted = false
     @AppStorage("hollowOnboardingComplete") private var onboardingComplete = false
@@ -126,15 +128,21 @@ struct PlayerRoot: View {
                     Text("Size: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: candidate.game.pack.byteCount), countStyle: .file)) -> \(ByteCountFormatter.string(fromByteCount: Int64(clamping: candidate.pack.byteCount), countStyle: .file))")
                     Text("Native descriptors: \((candidate.pack.nativeFiles ?? []).joined(separator: ", "))").font(.caption)
                     if let note = candidate.note { Text(note).font(.caption) }
-                    Text("Saves and control layouts keep their identity. The old and incoming game temporarily coexist while importing. The old game pack is removed after a successful replacement; no full-game rollback copy is retained.")
+                    Text("Saves and control layouts keep their identity. The old and incoming game temporarily coexist while importing.")
                     Toggle("Back up saves before replacement", isOn: $replacementBackup)
+                    if !candidate.game.isOffloaded {
+                        Toggle("Keep previous version as a separate game", isOn: $retainPrevious)
+                        Text("Copies the previous pack, original companion files and current saves before updating. The copy can be opened independently and uses additional storage.").font(.caption)
+                    }
                     Text("Automatic-backup limits are configured on the game page under Saves & Backups. New versions may use an incompatible save format.").font(.caption)
                     if candidate.game.pack.major != candidate.pack.major { Text("The engine family changed. Runtime and renderer overrides will reset to automatic/project defaults.").foregroundColor(.orange) }
-                    Button(library.importing ? "Replacing..." : (replacementBackup ? "Back Up & Replace" : "Replace Game")) { library.confirmImport(backupSaves: replacementBackup) }.disabled(library.importing)
+                    Button(library.importing ? "Replacing..." : (replacementBackup ? "Back Up & Replace" : "Replace Game")) {
+                        library.confirmImport(backupSaves: replacementBackup, retainPrevious: retainPrevious && !candidate.game.isOffloaded)
+                    }.disabled(library.importing)
                     Button("Cancel") { library.cancelImport() }.disabled(library.importing)
                 }.navigationTitle("Review Game Update")
             }.navigationViewStyle(StackNavigationViewStyle()).interactiveDismissDisabled(library.importing)
-                .onAppear { replacementBackup = library.vault.policy(candidate.game.id).beforeReplacement }
+                .onAppear { replacementBackup = library.vault.policy(candidate.game.id).beforeReplacement; retainPrevious = false }
         }
         .alert(isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
             let message = library.error ?? "Please try again."
@@ -194,6 +202,8 @@ struct PlayerRoot: View {
                     }
                 }
                 Section {
+                    NavigationLink("Library Storage", destination: LibraryStorageView())
+                    NavigationLink("Library Backup & Restore", destination: LibraryBackupView())
                     Button { showingHelp = true } label: { Label("Settings & Help", systemImage: "gearshape") }
                 } footer: {
                     Text("PCK · ZIP · APK · EXE · Game folder. To switch games, close Hollow from the app switcher and reopen it.")
@@ -233,7 +243,7 @@ struct PlayerRoot: View {
         }.navigationViewStyle(StackNavigationViewStyle()).accentColor(HollowStyle.accent)
         .confirmationDialog("Save backup could not finish", isPresented: $showingBackupRetry, titleVisibility: .visible) {
             Button("Launch Once Without This Backup") {
-                if let game = backupRetryGame { backupRetryGame = nil; play(game, skipBackup: true) }
+                if let game = backupRetryGame { backupRetryGame = nil; play(game, skipBackup: true, clean: backupRetryClean) }
             }
             Button("Cancel", role: .cancel) { backupRetryGame = nil }
         } message: { Text(backupRetryMessage + "\n\nYour files were kept. Continuing skips only this optional backup; game validation still runs. Existing backups and your backup preferences are unchanged.") }
@@ -263,12 +273,37 @@ struct PlayerRoot: View {
                 }
                 Text("Size: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: game.pack.byteCount), countStyle: .file))")
                 if let note = game.importNote { Text(note).font(.caption).foregroundColor(.secondary) }
+                if let receipt = game.importReceipt {
+                    NavigationLink("Import Receipt") {
+                        List {
+                            Section(header: Text("Selected game data")) {
+                                Text(receipt.source).font(.headline)
+                                Text(receipt.selected).textSelection(.enabled)
+                                Text("Godot \(game.pack.version) · \(game.pack.fileCount) pack entries").font(.caption)
+                                if let note = game.importNote { Text(note).font(.caption) }
+                            }
+                            Section(header: Text("Companion files")) {
+                                Text("\(receipt.companions) files copied at import · \(ByteCountFormatter.string(fromByteCount: receipt.companionBytes, countStyle: .file))")
+                                ForEach(receipt.folders, id: \.self) { Label($0, systemImage: "folder") }
+                                Text(receipt.standalone ? "Single-file import. Use the complete ZIP or folder if the game needs external assets." : "Desktop executables and native libraries are excluded from companion files. Other archive folders outside the selected game folder are skipped.").font(.caption)
+                            }
+                        }.navigationTitle("Import Receipt")
+                    }
+                }
                 if let played = game.lastPlayed { Text("Last played: \(DateFormatter.localizedString(from: played, dateStyle: .medium, timeStyle: .short))").font(.caption) }
             }
             Section(header: Text("Launch & Compatibility")) {
                 NavigationLink("Check Installed Game & Save Files", destination: GameFileCheckView(game: game))
                 if let journal = library.previousLaunch(game), ["starting", "running", "failed"].contains(journal.status) {
                     Text(journal.status == "starting" || journal.status == "failed" ? "The previous launch did not finish. Try Safe Launch and export a support report." : "The previous session ended without a recorded background transition. It may have been closed or interrupted.").font(.caption).foregroundColor(.orange)
+                }
+                if let working = game.lastWorkingLaunch, working.engine == game.pack.major,
+                   working.renderer != game.renderer || working.orientation != game.displayOrientation || working.frameLimit != game.frameLimit {
+                    Button("Try Last Working Display Settings") {
+                        var retry = game
+                        retry.renderer = working.renderer; retry.orientation = working.orientation; retry.frameLimit = working.frameLimit
+                        play(retry)
+                    }.disabled(busy || game.isOffloaded || RuntimeSelection.problem(for: game) != nil)
                 }
                 Text(RuntimeSelection.problem(for: game) ?? "Candidate for Godot \(game.pack.major == 3 ? "3.6.3" : "4.7.2"). Execution compatibility is checked by the engine.")
                 if let nativeFiles = game.pack.nativeFiles, !nativeFiles.isEmpty {
@@ -290,12 +325,13 @@ struct PlayerRoot: View {
                 Button("Reinstall / Replace Game (keep progress)") { layoutTarget = nil; replacement = game; picker = true }.disabled(library.importing)
                 Button("Safe Launch") {
                     var safe = game; safe.renderer = game.pack.major == 3 ? "gles2" : "gl_compatibility"; safe.showControls = false; safe.frameLimit = 30; var controls = safe.controls; controls.controller?.enabled = false; controls.mouseEnabled = false; safe.controlProfile = controls
-                    play(safe)
+                    play(safe, clean: true)
                 }.disabled(starting || library.importing || game.isOffloaded || RuntimeSelection.problem(for: game) != nil)
-                Text("Safe Launch uses OpenGL, a 30 FPS cap, hidden virtual controls and disabled controller remapping for this session. It cannot supply missing classes or unsupported encryption.").font(.caption)
+                Text("Safe Launch uses OpenGL, a 30 FPS cap and the original companion files, with virtual controls and controller remapping disabled for the session.").font(.caption)
             }
             Section(header: Text("Saves & support")) {
                 NavigationLink("Game Files & Companion Folders", destination: GameFilesManager(game: game))
+                NavigationLink("Mods & Map Packs", destination: GameModsView(game: game))
                 NavigationLink("Saves, Backups & Transfers", destination: SaveManager(game: game))
                 NavigationLink("Storage, Offload & Shader Cache", destination: StorageManager(game: game))
                 Button("Export Support Report") {
@@ -394,24 +430,27 @@ struct PlayerRoot: View {
         })
     }
 
-    private func play(_ game: Game, skipBackup: Bool = false) {
+    private func play(_ game: Game, skipBackup: Bool = false, clean: Bool = false) {
         guard !busy, !library.readOnly else { return }
         starting = true
         // Validate the directory off the UI thread before starting Godot on main.
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try library.prepare(game, backupBeforeLaunch: !skipBackup) }
+            let result = Result {
+                try library.prepare(game, backupBeforeLaunch: !skipBackup)
+                return try GameMods.launchFolder(for: game, library: library, clean: clean)
+            }
             DispatchQueue.main.async {
                 defer { starting = false }
                 do {
-                    try result.get()
+                    let content = try result.get()
                     library.journal(game, status: "starting")
                     guard PlayerRuntime.configureScriptKey(try library.scriptKey(game)) else { throw PackError.invalid("Close the app from the app switcher and reopen it before retrying a launch or starting another game.") }
                     PlayerRuntime.configureController(game.controls.controller?.enabled == true)
-                    let started: UIViewController? = try PlayerRuntime.startPack(library.packURL(game).path, savePath: library.saveURL(game).path, renderer: game.renderer, engineMajor: Int(game.pack.major), orientation: game.displayOrientation)
+                    let started: UIViewController? = try PlayerRuntime.startPack(library.packURL(game).path, savePath: library.saveURL(game).path, contentPath: content.path, renderer: game.renderer, engineMajor: Int(game.pack.major), orientation: game.displayOrientation)
                     guard let controller = started else { throw PackError.invalid("The runtime did not create a game view.") }
                     session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio())
                 } catch let failure as LaunchPreparationError {
-                    backupRetryMessage = failure.localizedDescription; backupRetryGame = game; showingBackupRetry = true
+                    backupRetryMessage = failure.localizedDescription; backupRetryGame = game; backupRetryClean = clean; showingBackupRetry = true
                 } catch { library.journal(game, status: "failed"); library.error = error.localizedDescription }
             }
         }

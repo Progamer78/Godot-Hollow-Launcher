@@ -22,9 +22,13 @@ final class GameToolsState: ObservableObject {
     @Published var candidateCount = 0
     @Published var candidateTypes: [String] = []
     @Published var staleCount = 0
+    @Published var unavailableCount = 0
     @Published var steps = 0
     @Published var undoCount = 0
     @Published var truncated = false
+    @Published var scanLimitReason: String?
+    @Published var extendedSearch = false
+    @Published var capturedExtendedSearch = false
     @Published var autoRefresh = false
     @Published var message = ""
     @Published var scope = ""
@@ -38,11 +42,55 @@ final class GameToolsState: ObservableObject {
     @Published var activityReply: ToolReply?
     @Published var activityFilter = ""
     @Published var activitySceneOnly = false
+    @Published var extendedActivity = false
+    @Published private(set) var watchedVariables: [ToolStat] = []
+    @Published private(set) var watchEvents: [WatchEvent] = []
+    @Published var openToolsOnChange = false
+
+    struct WatchEvent: Identifiable {
+        let id = UUID()
+        let label: String
+        let before: String
+        let after: String
+        let date = Date()
+    }
+
+    @discardableResult
+    func watch(_ stat: ToolStat) -> Bool {
+        if watchedVariables.contains(where: { $0.id == stat.id }) { return true }
+        guard watchedVariables.count < 8 else { return false }
+        watchedVariables.append(stat)
+        return true
+    }
+
+    func removeWatch(_ stat: ToolStat) { watchedVariables.removeAll { $0.id == stat.id } }
+    func clearWatchEvents() { watchEvents.removeAll() }
+
+    func sampleWatches(_ read: (ToolStat) -> ToolStat?) -> Bool {
+        guard !watchedVariables.isEmpty else { return false }
+        var changes: [WatchEvent] = [], remaining: [ToolStat] = []
+        var liveChange = false
+        for previous in watchedVariables {
+            if let current = read(previous) {
+                if previous.value != current.value {
+                    liveChange = true
+                    changes.append(WatchEvent(label: current.label, before: previous.value, after: current.value))
+                }
+                remaining.append(current)
+            } else {
+                changes.append(WatchEvent(label: previous.label, before: previous.value, after: "Unavailable"))
+            }
+        }
+        guard !changes.isEmpty else { return false }
+        watchedVariables = remaining
+        watchEvents = Array((Array(changes.reversed()) + watchEvents).prefix(50))
+        return liveChange
+    }
 
     var encodedValue: String { kind == "bool" ? booleanValue : value }
     var scopeChanged: Bool { hasSearch && scope != searchedScope }
     var needsNewSearch: Bool {
-        !hasSearch || scopeChanged || candidateCount == 0 || (kind != "any" && !candidateTypes.contains(kind))
+        !hasSearch || scopeChanged || extendedSearch != capturedExtendedSearch || candidateCount == 0 || (kind != "any" && !candidateTypes.contains(kind))
     }
 
     private var searchSender: (([String: Any]) -> ToolReply)?
@@ -133,9 +181,12 @@ final class GameToolsState: ObservableObject {
         candidateCount = reply.candidateCount ?? rows.count
         candidateTypes = reply.searchTypes ?? Array(Set(rows.map { $0.type == "int" || $0.type == "float" ? "number" : $0.type }))
         staleCount = reply.staleCount ?? 0
+        unavailableCount = reply.unavailableCount ?? 0
         steps = reply.searchSteps ?? 0
         undoCount = reply.searchUndoCount ?? 0
         truncated = reply.truncated ?? false
+        scanLimitReason = reply.scanLimitReason
+        if !discovering { capturedExtendedSearch = reply.searchExtended ?? false }
         searchedScope = reply.searchScope ?? ""
         if restoreFilters, hasSearch {
             kind = reply.searchKind ?? kind; query = reply.searchFilter ?? query

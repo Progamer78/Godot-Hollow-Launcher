@@ -22,6 +22,10 @@ struct Game: Codable, Identifiable {
     var lastPlayed: Date?
     var playedSeconds: Double?
     var importNote: String?
+    var importReceipt: ImportReceipt?
+    var mods: [GameMod]?
+    var installRevision: UUID?
+    var lastWorkingLaunch: WorkingLaunchSettings?
     var frameLimit: Int?
     var savedCheats: [SavedCheat]?
     var displayInset: Double?
@@ -53,6 +57,9 @@ enum RuntimeSelection {
             return "The selected runtime must match the pack's Godot major version."
         }
         guard [3, 4].contains(game.pack.major) else { return "This player supports Godot 3 and 4 projects." }
+        if game.pack.steamStartup == true {
+            return "This export loads the desktop GodotSteam module at startup. Import a standalone edition that does not require Steam. This pack can be kept in your library."
+        }
         if game.pack.requiresDotnet == true && !DotnetRuntime.bundled { return "This game needs a player build with the bundled Godot 4 C#/.NET runtime." }
         if game.pack.major == 4 && game.pack.minor > 7 { return "This pack needs a newer Godot runtime than 4.7.2." }
         if game.pack.major == 3 && game.pack.minor > 6 { return "This pack needs a newer Godot 3 runtime than 3.6.3." }
@@ -234,21 +241,25 @@ final class GameLibrary: ObservableObject {
             defer { if access { source.stopAccessingSecurityScopedResource() } }
             let companionAccess = companion?.startAccessingSecurityScopedResource() ?? false
             defer { if companionAccess { companion?.stopAccessingSecurityScopedResource() } }
-            let result: Result<(PackInfo, String?, Data?), Error> = Result {
+            let result: Result<(PackInfo, String?, Data?, ImportReceipt), Error> = Result {
                 if let companion = companion, !companion.isFileURL || companion.pathExtension.lowercased() != "exe" { throw PackError.invalid("The companion must be the original EXE file.") }
                 let sourceIsFolder = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                if !sourceIsFolder && ["rar", "7z"].contains(source.pathExtension.lowercased()) {
+                    throw PackError.invalid("Extract this archive first. Import the folder with the game's EXE or PCK, or ZIP that folder.")
+                }
                 guard source.isFileURL, sourceIsFolder || PackageImport.extensions.contains(source.pathExtension.lowercased()) else { throw PackError.invalid("Choose a complete game folder, PCK, ZIP, APK, or embedded-PCK EXE.") }
                 var coordinationError: NSError?
                 var copyError: Error?
                 var note: String?
                 var prepared: PreparedGame?
+                var selectedPack = source.lastPathComponent
                 let storedKey = try existing.flatMap { try self.scriptKey($0) }
                 let progress: (String) -> Void = { message in DispatchQueue.main.async { self.importStatus = message } }
                 NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
                     do {
                         let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
                         guard (values.isRegularFile == true || values.isDirectory == true), values.isSymbolicLink != true else { throw PackError.invalid("The selected item is not a regular file.") }
-                        note = try PackageImport.prepare(readable, destination: staging, engineHint: engineHint, progress: progress)
+                        note = try PackageImport.prepare(readable, destination: staging, engineHint: engineHint, progress: progress, selected: { selectedPack = $0 })
                         if companion == nil && source.pathExtension.lowercased() != "exe" {
                             prepared = try PackageImport.inspectPrepared(staging, source: readable, note: note, existingKey: storedKey, progress: progress)
                         }
@@ -256,6 +267,11 @@ final class GameLibrary: ObservableObject {
                 }
                 if let error = coordinationError { throw error }
                 if let error = copyError { throw error }
+                let installedFiles = try SafeFiles.catalog(GameFiles.staging(for: staging))
+                let receipt = ImportReceipt(source: source.lastPathComponent, selected: selectedPack, companions: installedFiles.count,
+                    companionBytes: installedFiles.reduce(0) { $0 + $1.bytes }, folders: Array(Set(installedFiles.compactMap { entry in
+                        entry.name.firstIndex(of: "/").map { String(entry.name[..<$0]) }
+                    }).sorted().prefix(24)), standalone: source.pathExtension.lowercased() == "pck" || source.pathExtension.lowercased() == "exe")
                 let original = companion ?? (source.pathExtension.lowercased() == "exe" ? source : nil)
                 if let original = original {
                     var recovered: (PackInfo, Data?)?
@@ -272,27 +288,27 @@ final class GameLibrary: ObservableObject {
                     if let error = recoveryError { throw error }
                     guard let recovered = recovered else { throw PackError.invalid("Original executable could not be inspected.") }
                     if recovered.1 != nil { note = (note.map { $0 + " " } ?? "") + "Original runtime key recovered; encrypted directory/scripts validated. Game files are unchanged." }
-                    return (recovered.0, note, recovered.1)
+                    return (recovered.0, note, recovered.1, receipt)
                 }
                 guard let imported = prepared else { throw PackError.invalid("The game could not be inspected. Try importing its original files again.") }
-                return (imported.pack, imported.note, imported.key)
+                return (imported.pack, imported.note, imported.key, receipt)
             }
             DispatchQueue.main.async {
                 defer { self.importing = false; self.importStatus = "" }
                 do {
-                    let (info, note, key) = try result.get()
+                    let (info, note, key, receipt) = try result.get()
                     if let game = existing {
-                        self.pendingImport = ImportCandidate(game: game, pack: info, note: note, staging: staging, key: key)
+                        self.pendingImport = ImportCandidate(game: game, pack: info, note: note, staging: staging, key: key, receipt: receipt)
                         return
                     }
                     defer { try? self.files.removeItem(at: staging) }
-                    try self.install(staging: staging, info: info, note: note, name: PackageImport.extensions.contains(source.pathExtension.lowercased()) ? source.deletingPathExtension().lastPathComponent : source.lastPathComponent, existing: nil, key: key)
+                    try self.install(staging: staging, info: info, note: note, name: PackageImport.extensions.contains(source.pathExtension.lowercased()) ? source.deletingPathExtension().lastPathComponent : source.lastPathComponent, existing: nil, key: key, receipt: receipt)
                 } catch { try? self.files.removeItem(at: staging); try? self.files.removeItem(at: GameFiles.staging(for: staging)); self.error = "Import failed: \(error.localizedDescription)" }
             }
         }
     }
 
-    private func install(staging: URL, info: PackInfo, note: String?, name: String, existing: Game?, key: Data?) throws {
+    private func install(staging: URL, info: PackInfo, note: String?, name: String, existing: Game?, key: Data?, receipt: ImportReceipt?, retained: Game? = nil) throws {
         defer { try? files.removeItem(at: GameFiles.staging(for: staging)) }
         var game: Game
         if let existing = existing {
@@ -301,8 +317,10 @@ final class GameLibrary: ObservableObject {
             if current.pack.major != info.major { game.runtime = "automatic"; game.renderer = "project" }
         } else { game = Game(id: UUID(), name: name, pack: info) }
         game.pack = info
+        game.installRevision = UUID()
         game.offloaded = nil
         game.importNote = note
+        game.importReceipt = receipt
         try self.files.createDirectory(at: self.directory(game.id), withIntermediateDirectories: true)
         let destination = self.packURL(game)
         let backup = self.directory(game.id).appendingPathComponent("previous.pck")
@@ -318,7 +336,9 @@ final class GameLibrary: ObservableObject {
         do {
             try storeKey(key, game: game)
             try GameFiles.merge(GameFiles.staging(for: staging), into: gameFilesURL(game)) {
-                try self.persist(existing == nil ? self.games + [game] : self.games.map { $0.id == game.id ? game : $0 })
+                var updated = existing == nil ? self.games + [game] : self.games.map { $0.id == game.id ? game : $0 }
+                if let retained = retained { updated.append(retained) }
+                try self.persist(updated)
             }
         } catch {
             try? storeKey(previousKey, game: game)
@@ -340,26 +360,65 @@ final class GameLibrary: ObservableObject {
         if let pending = pendingImport { try? files.removeItem(at: pending.staging); try? files.removeItem(at: GameFiles.staging(for: pending.staging)) }
         pendingImport = nil
     }
-    func confirmImport(backupSaves: Bool? = nil) {
+    func confirmImport(backupSaves: Bool? = nil, retainPrevious: Bool = false) {
         guard !importing, let pending = pendingImport else { return }
         importing = true
         importStatus = "Backing up saves and replacing game…"
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { () throws -> SaveSnapshot? in
+            let result = Result { () throws -> Game? in
                 if let backupSaves = backupSaves {
-                    if backupSaves { return try self.vault.backup(pending.game.id, label: "Automatic: before replacement") }
-                    return nil
+                    if backupSaves { _ = try self.vault.backup(pending.game.id, label: "Automatic: before replacement") }
+                } else {
+                    _ = try self.vault.automaticBackup(pending.game.id, event: "replacement")
                 }
-                return try self.vault.automaticBackup(pending.game.id, event: "replacement")
+                return retainPrevious ? try self.copyPreviousVersion(pending.game) : nil
             }
             DispatchQueue.main.async {
                 defer { self.importing = false; self.importStatus = ""; self.pendingImport = nil; try? self.files.removeItem(at: pending.staging); try? self.files.removeItem(at: GameFiles.staging(for: pending.staging)) }
                 do {
-                    _ = try result.get()
-                    try self.install(staging: pending.staging, info: pending.pack, note: pending.note, name: pending.game.name, existing: pending.game, key: pending.key)
+                    let retained = try result.get()
+                    do {
+                        try self.install(staging: pending.staging, info: pending.pack, note: pending.note, name: pending.game.name, existing: pending.game, key: pending.key, receipt: pending.receipt, retained: retained)
+                    } catch {
+                        if let retained = retained { self.removeUnlistedVersion(retained) }
+                        throw error
+                    }
+                    if let retained = retained {
+                        self.vault.setPolicy(retained.id, self.vault.policy(pending.game.id))
+                        self.notice = "The previous version and its saves were kept as ‘\(retained.name)’."
+                    }
                 } catch { self.error = "Replacement failed: \(error.localizedDescription)" }
             }
         }
+    }
+
+    private func copyPreviousVersion(_ original: Game) throws -> Game {
+        guard !original.isOffloaded else { throw PackError.invalid("Reinstall the game before keeping a previous version.") }
+        var previous = Game(id: UUID(), name: String(original.displayName.prefix(95)) + " (Previous Version)", pack: original.pack)
+        previous.runtime = original.runtime; previous.renderer = original.renderer; previous.orientation = original.orientation
+        previous.controlProfile = original.controls; previous.showControls = original.showControls; previous.frameLimit = original.frameLimit
+        previous.allowNativeFallback = original.allowNativeFallback; previous.importReceipt = original.importReceipt
+        previous.notes = original.notes; previous.savedCheats = original.savedCheats
+        previous.importNote = "Preserved before replacing ‘\(original.displayName)’. This copy has independent saves."
+        do {
+            let companions = try SafeFiles.children(gameFilesURL(original)).reduce(UInt64(0)) { $0 + UInt64($1.2) }
+            let saves = try SafeFiles.children(saveURL(original), excluding: SaveVault.excluded).reduce(UInt64(0)) { $0 + UInt64($1.2) }
+            let actualPack = (try packURL(original).resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
+            try PackageImport.checkSpace(root.appendingPathComponent("version-copy"), bytes: UInt64(max(0, actualPack)) + companions + saves)
+            try files.createDirectory(at: directory(previous.id), withIntermediateDirectories: false)
+            try files.copyItem(at: packURL(original), to: packURL(previous))
+            try storeKey(scriptKey(original), game: previous)
+            _ = try SafeFiles.copyTree(gameFilesURL(original), to: gameFilesURL(previous))
+            _ = try SafeFiles.copyTree(saveURL(original), to: saveURL(previous), excluding: SaveVault.excluded)
+            return previous
+        } catch {
+            removeUnlistedVersion(previous)
+            throw error
+        }
+    }
+
+    private func removeUnlistedVersion(_ game: Game) {
+        for path in [directory(game.id), gameFilesURL(game), saveURL(game)] { try? files.removeItem(at: path) }
     }
 
     func prepare(_ game: Game, backupBeforeLaunch: Bool = true) throws {
@@ -428,7 +487,15 @@ final class GameLibrary: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.importing = false; self.importStatus = ""
-                switch result { case .success: self.notice = "Game Files imported. Their original folder layout was kept."; case .failure(let error): self.error = error.localizedDescription }
+                switch result {
+                case .success:
+                    if var updated = self.games.first(where: { $0.id == game.id }), !(updated.mods ?? []).isEmpty {
+                        updated.installRevision = UUID()
+                        self.update(updated)
+                    }
+                    self.notice = "Game Files imported. Their original folder layout was kept."
+                case .failure(let error): self.error = error.localizedDescription
+                }
             }
         }
     }
@@ -465,14 +532,26 @@ final class GameLibrary: ObservableObject {
         guard let data = try? Data(contentsOf: directory(game.id).appendingPathComponent("launch.json")) else { return nil }
         return try? JSONDecoder().decode(LaunchJournal.self, from: data)
     }
-    func markPlayed(_ id: UUID, seconds: Double = 0) {
+    func markPlayed(_ id: UUID, seconds: Double = 0, launchSettings: WorkingLaunchSettings? = nil) {
         guard var game = games.first(where: { $0.id == id }) else { return }
         game.lastPlayed = Date(); game.playedSeconds = (game.playedSeconds ?? 0) + max(0, seconds)
+        if let launchSettings = launchSettings { game.lastWorkingLaunch = launchSettings }
         update(game)
     }
 }
 
 struct LaunchJournal: Codable { let status: String; let date: Date }
+struct WorkingLaunchSettings: Codable {
+    let engine: UInt32
+    let renderer: String
+    let orientation: String
+    let frameLimit: Int?
+
+    init(_ game: Game) {
+        engine = game.pack.major; renderer = game.renderer
+        orientation = game.displayOrientation; frameLimit = game.frameLimit
+    }
+}
 enum LaunchPreparationError: LocalizedError {
     case backup(String)
     var errorDescription: String? { if case .backup(let message) = self { return message }; return nil }
@@ -486,6 +565,16 @@ struct ImportCandidate: Identifiable {
     let note: String?
     let staging: URL
     let key: Data?
+    let receipt: ImportReceipt?
+}
+
+struct ImportReceipt: Codable {
+    let source: String
+    let selected: String
+    let companions: Int
+    let companionBytes: Int64
+    let folders: [String]
+    let standalone: Bool
 }
 
 // Portable setup contains no pack, executable, encryption key or save file.

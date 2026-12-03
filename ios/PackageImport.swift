@@ -25,7 +25,7 @@ enum PackageImport {
         }
     }
     @discardableResult
-    static func prepare(_ source: URL, destination: URL, engineHint: UInt32? = nil, progress: ((String) -> Void)? = nil) throws -> String? {
+    static func prepare(_ source: URL, destination: URL, engineHint: UInt32? = nil, progress: ((String) -> Void)? = nil, selected: ((String) -> Void)? = nil) throws -> String? {
         if try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
             let files = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             let packs = files.filter { $0.pathExtension.lowercased() == "pck" }
@@ -34,23 +34,28 @@ enum PackageImport {
             let main = packs.first ?? executables[0]
             let values = try main.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw PackError.invalid("The game's main file must be a regular file.") }
-            _ = try prepare(main, destination: destination, engineHint: engineHint, progress: progress)
+            let packNote = try prepare(main, destination: destination, engineHint: engineHint, progress: progress, selected: selected)
             progress?("Copying companion folders…")
             try GameFiles.copyCompanions(from: source, to: GameFiles.staging(for: destination), excluding: [main.lastPathComponent])
-            return "Game folder imported with companion assets. Desktop programs are not executed."
+            return "Game folder imported with companion assets." + (packNote.map { " " + $0 } ?? "")
         }
         switch source.pathExtension.lowercased() {
         case "pck":
+            selected?(source.lastPathComponent)
             let bytes = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             try checkSpace(destination, bytes: UInt64(max(0, bytes)))
             progress?("Copying game…")
             try FileManager.default.copyItem(at: source, to: destination); return nil
-        case "exe": try embedded(source, destination: destination); return "Original embedded PCK extracted; the executable was not run."
+        case "exe":
+            let rebased = try embedded(source, destination: destination)
+            selected?(source.lastPathComponent)
+            return embeddedNote(rebased)
         case "apk", "zip":
             progress?("Reading archive…")
             let files = try entries(source)
             let packs = files.filter { !$0.directory && ($0.name as NSString).pathExtension.lowercased() == "pck" && !$0.name.hasSuffix(".sparsepck") }
             if packs.count == 1 {
+                selected?(packs[0].name)
                 try checkSpace(destination, bytes: packs[0].size)
                 progress?("Extracting game…")
                 try extract(source, entry: packs[0], destination: destination, limit: 16 << 30)
@@ -68,11 +73,13 @@ enum PackageImport {
                     do {
                         try checkSpace(destination, bytes: candidate.size)
                         try extract(source, entry: candidate, destination: temp, limit: 4 << 30)
-                        try embedded(temp, destination: destination)
+                        let rebased = try embedded(temp, destination: destination)
+                        try FileManager.default.removeItem(at: temp)
                         let folder = (candidate.name as NSString).deletingLastPathComponent
                         try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination))
-                        return "Embedded PCK and companion assets imported. Windows programs are not executed."
-                    } catch { try? FileManager.default.removeItem(at: destination); try? FileManager.default.removeItem(at: temp) }
+                        selected?(candidate.name)
+                        return embeddedNote(rebased) + " Companion assets imported."
+                    } catch { try? FileManager.default.removeItem(at: destination); try? FileManager.default.removeItem(at: temp); try? FileManager.default.removeItem(at: GameFiles.staging(for: destination)) }
                 }
                 throw PackError.invalid("No standalone PCK or supported embedded-PCK EXE found in this ZIP.")
             }
@@ -89,8 +96,10 @@ enum PackageImport {
             try checkSpace(destination, bytes: assets.reduce(UInt64(0)) { $0 + $1.size } + (assets.map(\.size).max() ?? 0))
             progress?("Preparing Android assets…")
             try wrapAssets(source, assets: assets, destination: destination, engineHint: engineHint)
+            selected?("Android assets in " + source.lastPathComponent)
             let libraries = files.filter { $0.name.hasPrefix("lib/") && $0.name.hasSuffix(".so") && !$0.name.contains("libgodot") }.prefix(8).map(\.name)
             return "Original APK asset bytes wrapped in a standalone PCK. Header records the inferred engine family; exact original engine version is unknown. Android plugins and platform-specific textures may prevent execution." + (libraries.isEmpty ? "" : " Ignored Android libraries: \(libraries.joined(separator: ", ")).")
+        case "rar", "7z": throw PackError.invalid("Extract this archive first, then select the folder containing the game's PCK or EXE, or ZIP that folder.")
         default: throw PackError.invalid("Choose a PCK, ZIP, Godot APK, or executable containing an embedded PCK.")
         }
     }
@@ -197,7 +206,12 @@ enum PackageImport {
             try output.write(contentsOf: data); remaining -= UInt64(data.count)
         }
     }
-    private static func embedded(_ source: URL, destination: URL) throws {
+    private static func embeddedNote(_ rebased: Bool) -> String {
+        rebased ? "Extracted the embedded PCK and corrected its older Godot file offsets. The original EXE was kept unchanged." :
+                  "Original embedded PCK extracted from the EXE."
+    }
+
+    private static func embedded(_ source: URL, destination: URL) throws -> Bool {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
         let length = try input.seekToEnd()
         guard length >= 16 else { throw PackError.invalid("No embedded PCK footer found.") }
@@ -206,14 +220,28 @@ enum PackageImport {
         guard footer.count == 12, footer.suffix(4) == Data("GDPC".utf8) else { throw PackError.invalid("This EXE keeps its game data separately. Select the original EXE and its PCK together in Import Game. Windows code is never executed.") }
         let size = footer.prefix(8).enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * $1.offset) }
         guard size >= 84, size <= length - 12 else { throw PackError.invalid("Invalid embedded PCK size.") }
-        try input.seek(toOffset: length - 12 - size)
-        guard try input.read(upToCount: 4) == Data("GDPC".utf8) else { throw PackError.invalid("Embedded PCK header not found.") }
-        try input.seek(toOffset: length - 12 - size)
+        let start = length - 12 - size
+        try input.seek(toOffset: start)
+        let header = try input.read(upToCount: 32) ?? Data()
+        guard header.count == 32, header.prefix(4) == Data("GDPC".utf8) else { throw PackError.invalid("Embedded PCK header not found.") }
+        try checkSpace(destination, bytes: size)
+        try input.seek(toOffset: start)
         FileManager.default.createFile(atPath: destination.path, contents: nil)
         let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
         try copy(input, to: output, bytes: size)
-        // Older exports may use executable-absolute asset offsets. Validation
-        // rejects those instead of silently changing an original pack.
+        func field(_ offset: Int, _ count: Int) -> UInt64 {
+            header[offset..<(offset + count)].enumerated().reduce(0) { $0 | UInt64($1.element) << (8 * $1.offset) }
+        }
+        // Godot 4.0/4.1 wrote an EXE-relative asset base. Accept a correction
+        // only when the original fails and the proposed base passes validation.
+        let base = field(24, 8)
+        guard start > 0, field(4, 4) == 2, field(8, 4) == 4, field(12, 4) <= 1,
+              field(20, 4) == 0, base >= start, base - start >= 100,
+              (try? PCKInspector.inspect(destination, allowDotnet: true, externalAssembly: true)) == nil,
+              (try? PCKInspector.inspect(destination, allowDotnet: true, externalAssembly: true, legacyEmbeddedBase: base - start)) != nil else { return false }
+        try output.seek(toOffset: 24)
+        try output.write(contentsOf: integer(base - start))
+        return true
     }
     private static func integer<T: FixedWidthInteger>(_ number: T) -> Data {
         var value = number.littleEndian

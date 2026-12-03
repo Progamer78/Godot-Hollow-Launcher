@@ -1,10 +1,36 @@
 import Foundation
+import UIKit
 
 enum GameInput {
     static let padNames = ["Pad A", "Pad B", "Pad X", "Pad Y", "Pad L1", "Pad R1", "Pad Select", "Pad Start", "Pad L3", "Pad R3", "Pad Up", "Pad Down", "Pad Left", "Pad Right"]
     private static var padHolds: [String: Int] = [:]
     private static var keyCounts: [String: Int] = [:]
     static var outputDevice: Int?
+    private(set) static var mouseButtons = Set<Int>()
+    private(set) static var lastMouseEvent = ""
+    private(set) static var pointerMotion = ""
+
+    static func mouseButton(_ button: Int, pressed: Bool) {
+        if pressed { mouseButtons.insert(button) } else { mouseButtons.remove(button) }
+        lastMouseEvent = mouseName(button) + (pressed ? " down" : " up")
+        PlayerRuntime.setMouseButton(button, pressed: pressed)
+    }
+    static func scroll(_ direction: Int) {
+        lastMouseEvent = direction > 0 ? "Scroll up" : "Scroll down"
+        PlayerRuntime.scrollMouse(direction)
+    }
+    static func moveMouse(_ point: CGPoint, from view: UIView, relative: Bool) {
+        pointerMotion = relative ? "Relative motion" : "Direct position"
+        PlayerRuntime.moveMouse(point, from: view, relative: relative)
+    }
+    static func mouseName(_ button: Int) -> String {
+        switch button {
+        case 1: return "Left"
+        case 2: return "Right"
+        case 3: return "Middle"
+        default: return "Button \(button)"
+        }
+    }
     static func ordered(_ keys: Set<String>) -> [String] {
         let modifiers=["Shift","Control","Alt","Meta"]
         return keys.sorted {
@@ -44,6 +70,7 @@ enum GameInput {
         PlayerRuntime.releaseKeys()
         _ = ToolsBridge.send(["action": "release_input"])
         padHolds.removeAll(); keyCounts.removeAll(); axes.removeAll(); axisSources.removeAll()
+        mouseButtons.removeAll(); lastMouseEvent = ""; pointerMotion = ""
         NotificationCenter.default.post(name: Notification.Name("GodotPlayerReleaseInputs"), object: nil)
     }
 

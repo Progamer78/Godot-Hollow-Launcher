@@ -20,20 +20,22 @@ struct SceneToolsPanel: View {
                 Button("Refresh Scene", action: refresh)
                 if state.sceneReply?.ok == false { Text(state.sceneReply?.message ?? "Scene unavailable.").foregroundColor(.orange) }
             }
-            Section(header: Text("Changes after an action"), footer: Text("Capture, close tools and perform an action, then compare against the original snapshot. Names filter the full scan. Snapshots are independent of Search, cover up to 250,000 accessible values, and stay in memory until replaced or cleared. They do not record executed branches.")) {
+            Section(header: Text("Changes after an action"), footer: Text("Capture, close tools and perform an action, then compare against the original snapshot. Snapshots stay in memory until replaced or cleared.")) {
                 TextField("Variable name or path filter (optional)", text: $state.activityFilter).autocapitalization(.none).disableAutocorrection(true)
                 Toggle("Capture current scene only", isOn: $state.activitySceneOnly)
+                ScanCoveragePicker(extended: $state.extendedActivity).disabled(state.activityReply?.searching == true)
                 Button("Capture Snapshot") {
                     state.activityReply = ToolsBridge.send(["action": "capture_activity", "search": state.activityFilter,
-                        "scope": state.activitySceneOnly ? (state.sceneReply?.currentScene?.object ?? "") : ""])
-                }.disabled(state.activitySceneOnly && state.sceneReply?.currentScene == nil)
+                        "scope": state.activitySceneOnly ? (state.sceneReply?.currentScene?.object ?? "") : "",
+                        "extended": state.extendedActivity])
+                }.disabled(state.activityReply?.searching == true || state.activitySceneOnly && state.sceneReply?.currentScene == nil)
                 Button("Compare Changes") { state.activityReply = ToolsBridge.send(["action": "compare_activity"]) }.disabled(state.activityReply?.searching == true)
                 if state.activityReply != nil { Button("Clear Snapshot & Free Memory") { state.activityReply = nil; _ = ToolsBridge.send(["action": "clear_activity"]) } }
                 if let reply = state.activityReply {
                     if reply.ok {
                         Text("\(reply.changedCount ?? 0) changed · \(reply.snapshotCount ?? 0) captured · \(reply.staleCount ?? 0) unavailable").font(.caption)
                         if reply.searching == true { ProgressView(reply.searchDiscovery == true ? "Capturing snapshot—wait before playing…" : "Comparing changes…") }
-                        if reply.truncated == true { Text("Snapshot incomplete: scan budget reached.").font(.caption).foregroundColor(.orange) }
+                        if reply.truncated == true { Text(reply.scanLimitReason ?? "Snapshot incomplete.").font(.caption).foregroundColor(.orange) }
                         ForEach(reply.rows ?? []) { stat in
                             Button { onEdit(stat) } label: { ToolStatRow(stat: stat) }.disabled(!canEdit)
                         }

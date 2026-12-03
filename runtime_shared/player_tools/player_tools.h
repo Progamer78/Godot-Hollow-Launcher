@@ -36,7 +36,20 @@ class PlayerTools : public PlayerToolsBase {
         String filter, kind;
         int steps = 0;
         int types = 0;
+        int unavailable = 0;
     };
+    enum ScanLimit {
+        MATCH_LIMIT = 1 << 0,
+        VISIT_LIMIT = 1 << 1,
+        PATH_LIMIT = 1 << 2,
+        QUEUE_LIMIT = 1 << 3,
+        CONTAINER_CHANGED = 1 << 4,
+    };
+    static constexpr int STANDARD_MATCHES = 250000;
+    static constexpr int EXTENDED_MATCHES = 1000000;
+    static constexpr int STANDARD_PATH = 8;
+    static constexpr int EXTENDED_PATH = 24;
+    static constexpr int MAX_PENDING_TASKS = 50000;
     Vector<IndexedValue> number_candidates, working_candidates;
     Vector<IndexedLocation> candidate_locations, working_locations;
     bool numeric_only = false;
@@ -46,7 +59,9 @@ class PlayerTools : public PlayerToolsBase {
     String candidate_filter;
     String candidate_scope;
     bool search_started = false;
-    bool candidate_truncated = false;
+    bool candidate_extended = false, working_extended = false;
+    int candidate_limits = 0, working_limits = 0;
+    int candidate_unavailable = 0, working_unavailable = 0;
     int search_steps = 0;
     Vector<SearchSnapshot> search_history;
     Ref<PlayerTools> activity_index;
@@ -59,11 +74,9 @@ class PlayerTools : public PlayerToolsBase {
     int scene_cursor = 0, scene_page = 0;
     bool scene_scanning = false, scene_limited = false;
     bool activity_ready = false;
-    bool activity_truncated = false;
     int max_rows = 150;
     bool search_busy = false;
     bool search_discovery = false;
-    bool working_truncated = false;
     int working_index = 0;
     int working_examined = 0;
     int result_page = 0;
@@ -95,6 +108,7 @@ class PlayerTools : public PlayerToolsBase {
     String indexed_label(const IndexedValue &candidate, const Vector<IndexedLocation> &locations) const;
     bool indexed_match(const IndexedValue &candidate, const Variant &value) const;
     void collect_indexed(const IndexedValue &candidate, const Variant &value);
+    static String scan_limit_message(int limits, bool extended);
     bool write(Object *owner, const Array &path, int index, Variant &value, const Variant &replacement);
     Dictionary scan(const String &search, const String &scope = "");
     Dictionary edit(const Dictionary &request, bool record = true);

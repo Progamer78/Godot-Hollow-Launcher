@@ -41,8 +41,11 @@ struct ToolReply: Decodable {
     var searchKind: String? = nil
     var searchFilter: String? = nil
     var searchScope: String? = nil
+    var searchExtended: Bool? = nil
+    var scanLimitReason: String? = nil
     var candidateCount: Int? = nil
     var staleCount: Int? = nil
+    var unavailableCount: Int? = nil
     var searchSteps: Int? = nil
     var searchUndoCount: Int? = nil
     var nodes: [ToolSceneNode]? = nil
