@@ -818,7 +818,7 @@ do {
         return withUnsafeBytes(of: &encoded) { Data($0) }
     }
     let name = Data("res://project.binary".utf8)
-    let base = UInt64(100 + 36 + name.count)
+    let base = UInt64(100 + 4 + name.count + 36)
     let prefix = Data(repeating: 0, count: 8192)
     var bytes = Data("GDPC".utf8)
     for number in [UInt32(2), 4, 1, 1, 0] { bytes.append(little(number)) }
