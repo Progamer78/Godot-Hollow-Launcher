@@ -16,6 +16,10 @@ on:
         description: 'Validate models, imports and iOS source without building engines or an IPA'
         type: boolean
         default: false
+      faster_test_ipa:
+        description: 'Build a personal test IPA without running the iPhone simulator checks'
+        type: boolean
+        default: false
       dotnet_probe:
         description: 'Run the isolated C# interpreter experiment instead of building an IPA'
         type: boolean
@@ -184,19 +188,17 @@ jobs:
             -import-objc-header .cache/godot-source/drivers/apple_embedded/bridging_header_apple_embedded.h \
             .cache/godot-source/drivers/apple_embedded/*.swift \
             2>&1 | tee build/ios-typecheck.log
-      - name: Verify iOS graphics and save-directory behavior after type-check
-        if: ${{ !inputs.preflight_only }}
-        run: python3 tools/check_ios_graphics.py build/graphics-source build/ios-graphics
       - name: Compile and link archive importer for iPhone before building engines
         run: |
           set -o pipefail
           python3 tools/check_ios_archive_link.py .cache/godot-source build/ios-archive-link \
             2>&1 | tee build/ios-archive-link.log
-      - name: Exercise input views and keyboard in an iPhone simulator
-        if: ${{ !inputs.preflight_only }}
+      - name: Verify graphics, saves, keyboard and controls on one iPhone simulator
+        if: ${{ !inputs.preflight_only && !inputs.faster_test_ipa }}
         run: |
           set -o pipefail
-          python3 tools/check_input_ui.py build/input-ui 2>&1 | tee build/input-ui.log
+          python3 tools/check_ios_graphics.py build/graphics-source build/ios-graphics --input-output build/input-ui \
+            2>&1 | tee build/ios-simulator.log
       - name: Compile isolated Godot 3 framework
         if: ${{ !inputs.preflight_only }}
         id: engine3_build

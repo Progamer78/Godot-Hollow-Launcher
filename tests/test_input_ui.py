@@ -5,6 +5,7 @@ import subprocess
 from unittest.mock import patch
 from contextlib import redirect_stdout
 import io
+import json
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,3 +60,29 @@ class InputSafetyTests(unittest.TestCase):
                     finally:
                         ui.cleanup_device("test-device")
             self.assertEqual(run.call_count, 2)
+
+    def test_both_checks_can_share_one_boot_and_cleanup(self):
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+        responses = [
+            json.dumps({"runtimes": [{"identifier": runtime, "version": "26.0", "isAvailable": True}]}),
+            json.dumps({"devices": {runtime: [{"name": "iPhone", "deviceTypeIdentifier": "phone"}]}}),
+            "shared-device\n",
+            "/sdk",
+        ]
+        with (
+            patch.object(ui.subprocess, "check_output", side_effect=responses) as output,
+            patch.object(ui.subprocess, "run") as run,
+            patch.object(ui, "cleanup_device") as cleanup,
+            patch.object(ui, "exercise_input") as exercise,
+            redirect_stdout(io.StringIO()),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            # The SDK lookup comes after the shared simulator is already booted.
+            with ui.booted_iphone("CombinedSmoke") as simulator:
+                ui.run(Path(directory), simulator=simulator)
+                self.assertEqual(exercise.call_args.args[-2:], ("shared-device", runtime))
+                cleanup.assert_not_called()
+            self.assertEqual(output.call_count, 4)
+            commands = [call.args[0][2] for call in run.call_args_list if call.args[0][1] == "simctl"]
+            self.assertEqual(commands, ["boot", "bootstatus"])
+            cleanup.assert_called_once_with("shared-device")

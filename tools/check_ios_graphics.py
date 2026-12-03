@@ -7,12 +7,12 @@ import plistlib
 import subprocess
 import time
 from patch_ios_graphics import patch
-from check_input_ui import cleanup_device
+from check_input_ui import booted_iphone, run as run_input_ui
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(engine, output):
+def run(engine, output, input_output=None):
     output.mkdir(parents=True, exist_ok=True)
     relative = Path('platform/ios/display_layer_ios.mm')
     original = (engine / relative).read_text(encoding='utf-8')
@@ -59,20 +59,14 @@ namespace GLES3 { struct TextureStorage { static inline GLuint system_fbo = 0; }
                     '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'QuartzCore', '-framework', 'OpenGLES',
                     '-o', str(app / 'GraphicsSmoke')], check=True, timeout=120)
     subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, timeout=30)
-    def capture(*args):
-        return subprocess.check_output(['xcrun', 'simctl', *args], text=True, timeout=180)
-    runtimes = json.loads(capture('list', 'runtimes', '--json'))['runtimes']
-    runtime = sorted([r for r in runtimes if r.get('isAvailable') and '.iOS-' in r['identifier']],
-                     key=lambda r: tuple(map(int, r['version'].split('.'))))[0]['identifier']
-    phones = json.loads(capture('list', 'devices', 'available', '--json'))['devices'][runtime]
-    phone = next(d for d in phones if d['name'].startswith('iPhone') and d.get('deviceTypeIdentifier'))
-    device = capture('create', 'HollowGraphicsSmoke', phone['deviceTypeIdentifier'], runtime).strip()
-    try:
-        capture('boot', device)
-        subprocess.run(['xcrun', 'simctl', 'bootstatus', device, '-b'], check=True, timeout=300)
+    with booted_iphone("HollowiOSSmoke") as simulator:
+        device, _ = simulator
+        print("Running graphics and save-directory checks", flush=True)
         subprocess.run(['xcrun', 'simctl', 'install', device, str(app)], check=True, timeout=300)
-        container = Path(capture('get_app_container', device, bundle, 'data').strip())
-        capture('launch', device, bundle)
+        container = Path(subprocess.check_output(
+            ['xcrun', 'simctl', 'get_app_container', device, bundle, 'data'], text=True, timeout=180,
+        ).strip())
+        subprocess.run(['xcrun', 'simctl', 'launch', device, bundle], check=True, timeout=180)
         result_file = container / 'Documents/graphics-result.json'
         deadline = time.monotonic() + 90
         while not result_file.is_file() and time.monotonic() < deadline:
@@ -84,13 +78,15 @@ namespace GLES3 { struct TextureStorage { static inline GLuint system_fbo = 0; }
         print(json.dumps(result, indent=2), flush=True)
         if not result.get('passed'):
             raise RuntimeError('Real iOS graphics context or framebuffer regression failed')
-    finally:
-        cleanup_device(device)
+        if input_output is not None:
+            # The test apps have separate bundle IDs and data containers.
+            run_input_ui(input_output, simulator=simulator)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--input-output', type=Path, help='Also run the input smoke app on the same simulator')
     args = parser.parse_args()
-    run(args.engine.resolve(), args.output.resolve())
+    run(args.engine.resolve(), args.output.resolve(), args.input_output.resolve() if args.input_output else None)

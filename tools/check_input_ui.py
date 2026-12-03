@@ -1,5 +1,6 @@
 """Run the real input views in a disposable iPhone simulator before engine builds."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import platform
@@ -39,6 +40,37 @@ def cleanup_device(device):
             print(f"Simulator cleanup {action} could not finish: {error}")
 
 
+@contextmanager
+def booted_iphone(name):
+    def simctl_json(*args):
+        return json.loads(subprocess.check_output(["xcrun", "simctl", *args, "--json"], text=True, timeout=180))
+
+    ios = sorted(
+        (runtime for runtime in simctl_json("list", "runtimes")["runtimes"]
+         if runtime.get("isAvailable") and ".iOS-" in runtime["identifier"]),
+        key=lambda runtime: tuple(map(int, runtime["version"].split("."))),
+    )
+    if not ios:
+        raise RuntimeError("No available iOS simulator runtime on this runner.")
+    runtime = ios[0]["identifier"]
+    devices = simctl_json("list", "devices", "available")["devices"].get(runtime, [])
+    phone = next((device for device in devices if device["name"].startswith("iPhone") and device.get("deviceTypeIdentifier")), None)
+    if phone is None:
+        raise RuntimeError("No iPhone simulator device type found for the installed runtime.")
+
+    device = subprocess.check_output(
+        ["xcrun", "simctl", "create", name, phone["deviceTypeIdentifier"], runtime],
+        text=True, timeout=180,
+    ).strip()
+    try:
+        print(f"Booting {name} on {runtime}", flush=True)
+        subprocess.run(["xcrun", "simctl", "boot", device], check=True, timeout=180)
+        subprocess.run(["xcrun", "simctl", "bootstatus", device, "-b"], check=True, timeout=300)
+        yield device, runtime
+    finally:
+        cleanup_device(device)
+
+
 def wait_for_result(source, output, timeout=120):
     deadline = time.monotonic() + timeout
     while not source.is_file() and time.monotonic() < deadline:
@@ -53,7 +85,7 @@ def wait_for_result(source, output, timeout=120):
         raise RuntimeError("Input UIKit smoke test failed; see input-ui/run.log.")
 
 
-def run(output):
+def run(output, simulator=None):
     audit_callbacks()
     output.mkdir(parents=True, exist_ok=True)
     sdk = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
@@ -73,21 +105,14 @@ def run(output):
                     "-sdk", sdk, "-target", f"{arch}-apple-ios15.0-simulator",
                     *[str(ROOT / file) for file in files], "-o", str(app / "InputSmoke")], check=True, timeout=120)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, timeout=30)
-    runtimes = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "runtimes", "--json"], text=True))["runtimes"]
-    ios = sorted([r for r in runtimes if r.get("isAvailable") and ".iOS-" in r["identifier"]], key=lambda r: tuple(map(int, r["version"].split("."))))
-    if not ios:
-        raise RuntimeError("No available iOS simulator runtime on this runner.")
-    # Match the graphics check's oldest supported image. Reusing the mounted
-    # runtime avoids a second expensive CoreSimulator image migration/boot.
-    runtime = ios[0]["identifier"]
-    devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"], text=True))["devices"].get(runtime, [])
-    phones = [d for d in devices if d["name"].startswith("iPhone") and d.get("deviceTypeIdentifier")]
-    if not phones:
-        raise RuntimeError("No iPhone simulator device type found for the installed runtime.")
-    device = subprocess.check_output(["xcrun", "simctl", "create", "GodotPlayerInputSmoke", phones[0]["deviceTypeIdentifier"], runtime], text=True).strip()
+    context = booted_iphone("GodotPlayerInputSmoke") if simulator is None else nullcontext(simulator)
+    with context as (device, runtime):
+        exercise_input(output, app, bundle, files, device, runtime)
+
+
+def exercise_input(output, app, bundle, files, device, runtime):
     try:
-        subprocess.run(["xcrun", "simctl", "boot", device], check=True, timeout=30)
-        subprocess.run(["xcrun", "simctl", "bootstatus", device, "-b"], check=True, timeout=180)
+        print("Running keyboard, touch, controller and HUD checks", flush=True)
         # Fresh hosted simulators can spend over a minute starting installd and
         # FrontBoard even after bootstatus finishes. These are maximum limits;
         # healthy runners proceed as soon as each command returns.
@@ -120,8 +145,6 @@ def run(output):
         except (OSError, subprocess.TimeoutExpired):
             pass
         raise
-    finally:
-        cleanup_device(device)
 
 
 if __name__ == "__main__":
