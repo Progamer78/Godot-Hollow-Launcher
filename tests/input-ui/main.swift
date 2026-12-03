@@ -67,9 +67,54 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         let controller = UIViewController()
         let window = UIWindow(frame: UIScreen.main.bounds)
         window.rootViewController = controller; self.window = window; window.makeKeyAndVisible()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.exercise(controller.view) }
+        DispatchQueue.main.async { self.exerciseLibraryLinks(in: controller) }
         return true
     }
+
+    private func exerciseLibraryLinks(in parent: UIViewController) {
+        var made = 0
+        func detail() -> some View {
+            made += 1
+            return Form {
+                ForEach(0..<20) { section in
+                    Section(header: Text("Game settings \(section)")) {
+                        Toggle("Show controls", isOn: .constant(true))
+                        Text("Detected Godot engine and import details")
+                    }
+                }
+            }
+        }
+        let destination = HollowDestination { detail() }
+        check(made == 0, "The library must not build the game details form when creating a row")
+        _ = destination.body
+        check(made == 1, "Opening the destination builds the details form")
+
+        let host = UIHostingController(rootView: NavigationView {
+            List {
+                ForEach(0..<30) { index in
+                    NavigationLink(destination: HollowDestination { detail() }) {
+                        Label("Game \(index + 1)", systemImage: "gamecontroller")
+                    }
+                }
+                NavigationLink("Library storage", destination: HollowDestination { Text("Storage") })
+                NavigationLink("Library backup", destination: HollowDestination { Text("Backup") })
+            }.navigationTitle("Library")
+        }.navigationViewStyle(StackNavigationViewStyle()))
+        parent.addChild(host)
+        host.view.frame = parent.view.bounds
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            host.view.layoutIfNeeded()
+            self.check(host.view.window != nil, "The library with game and maintenance links rendered")
+            self.record("PLAYER_INPUT_UI_CHECK: lazy library navigation layout PASS")
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            self.exercise(parent.view)
+        }
+    }
+
     private func exercise(_ root: UIView) {
         let unsafe = unsafeLifetimeSelectors(KeyButton.self)
         check(unsafe.isEmpty, "Control overrides object-lifetime selectors \(unsafe)")

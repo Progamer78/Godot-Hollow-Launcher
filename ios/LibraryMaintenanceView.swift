@@ -121,7 +121,7 @@ struct LibraryStorageView: View {
                     .font(.caption).foregroundColor(.secondary)
             }
             ForEach(rows) { row in
-                NavigationLink(destination: StorageManager(game: row.game)) {
+                NavigationLink(destination: HollowDestination { StorageManager(game: row.game) }) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(row.game.displayName).font(.headline)
                         Text("\(size(row.total)) total · \(size(row.pack)) pack")

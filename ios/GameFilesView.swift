@@ -2,6 +2,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 import QuickLook
 
+struct ImportReceiptView: View {
+    let game: Game
+    let receipt: ImportReceipt
+
+    var body: some View {
+        List {
+            Section(header: Text("Selected game data")) {
+                Text(receipt.source).font(.headline)
+                Text(receipt.selected).textSelection(.enabled)
+                Text("Godot \(game.pack.version) · \(game.pack.fileCount) pack entries").font(.caption)
+                if let note = game.importNote { Text(note).font(.caption) }
+            }
+            Section(header: Text("Companion files")) {
+                Text("\(receipt.companions) files copied at import · \(ByteCountFormatter.string(fromByteCount: receipt.companionBytes, countStyle: .file))")
+                ForEach(receipt.folders, id: \.self) { Label($0, systemImage: "folder") }
+                Text(receipt.standalone ? "Single-file import. Use the complete ZIP or folder if the game needs external assets." :
+                     "Desktop executables and native libraries are excluded from companion files. Other archive folders outside the selected game folder are skipped.")
+                    .font(.caption)
+            }
+        }.navigationTitle("Import Receipt")
+    }
+}
+
 struct GameFilesManager: View {
     let game: Game
     @EnvironmentObject private var library: GameLibrary

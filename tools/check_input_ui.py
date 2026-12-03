@@ -100,7 +100,7 @@ def run(output, simulator=None):
         "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
         "UILaunchScreen": {}, "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait"],
     }))
-    files = ["ios/ToolModels.swift", "ios/PinnedHUD.swift", "ios/ControllerProfile.swift", "ios/ControllerInput.swift", "ios/ControlProfile.swift", "ios/GameInput.swift", "ios/InputViews.swift", "ios/KeyboardInput.swift", "ios/Joystick.swift", "tests/input-ui/LifetimeAudit.swift", "tests/input-ui/main.swift"]
+    files = ["ios/ToolModels.swift", "ios/PinnedHUD.swift", "ios/HollowDestination.swift", "ios/ControllerProfile.swift", "ios/ControllerInput.swift", "ios/ControlProfile.swift", "ios/GameInput.swift", "ios/InputViews.swift", "ios/KeyboardInput.swift", "ios/Joystick.swift", "tests/input-ui/LifetimeAudit.swift", "tests/input-ui/main.swift"]
     subprocess.run(["xcrun", "--sdk", "iphonesimulator", "swiftc", "-swift-version", "5", "-parse-as-library",
                     "-sdk", sdk, "-target", f"{arch}-apple-ios15.0-simulator",
                     *[str(ROOT / file) for file in files], "-o", str(app / "InputSmoke")], check=True, timeout=120)
@@ -112,7 +112,7 @@ def run(output, simulator=None):
 
 def exercise_input(output, app, bundle, files, device, runtime):
     try:
-        print("Running keyboard, touch, controller and HUD checks", flush=True)
+        print("Running library navigation, keyboard, touch, controller and HUD checks", flush=True)
         # Fresh hosted simulators can spend over a minute starting installd and
         # FrontBoard even after bootstatus finishes. These are maximum limits;
         # healthy runners proceed as soon as each command returns.
@@ -137,7 +137,7 @@ def exercise_input(output, app, bundle, files, device, runtime):
                 screenshot = container / "Documents" / name
                 if screenshot.is_file(): shutil.copyfile(screenshot, output / name)
         (output / "results.json").write_text(json.dumps({"passed": True, "runtime": runtime, "sources": files,
-              "scope": "Actual UIKit controls/keyboard/cursor updates and rendered SwiftUI long-name pin HUD regression; recorded engine endpoints, no Godot runtime or display-frame timing guarantee"}, indent=2) + "\n")
+              "scope": "SwiftUI library navigation and pin HUD layout, actual UIKit controls/keyboard/cursor updates; recorded engine endpoints with no Godot runtime"}, indent=2) + "\n")
     except Exception:
         try:
             diagnostic = subprocess.run(["xcrun", "simctl", "spawn", device, "log", "show", "--last", "3m", "--style", "compact", "--predicate", "process == 'InputSmoke'"], capture_output=True, text=True, timeout=20)

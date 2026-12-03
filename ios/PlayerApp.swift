@@ -188,7 +188,7 @@ struct PlayerRoot: View {
                         }.disabled(busy || library.readOnly)
                     }
                     ForEach(visibleGames) { game in
-                        NavigationLink(destination: details(game)) { HollowGameRow(game: game) }
+                        NavigationLink(destination: HollowDestination { self.details(game) }) { HollowGameRow(game: game) }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                 Button(role: .destructive) { pendingDeletion = [game]; confirmDeletion = true } label: { Label("Delete", systemImage: "trash") }
                             }
@@ -202,8 +202,8 @@ struct PlayerRoot: View {
                     }
                 }
                 Section {
-                    NavigationLink("Library Storage", destination: LibraryStorageView())
-                    NavigationLink("Library Backup & Restore", destination: LibraryBackupView())
+                    NavigationLink("Library Storage", destination: HollowDestination { LibraryStorageView() })
+                    NavigationLink("Library Backup & Restore", destination: HollowDestination { LibraryBackupView() })
                     Button { showingHelp = true } label: { Label("Settings & Help", systemImage: "gearshape") }
                 } footer: {
                     Text("PCK · ZIP · APK · EXE · Game folder. To switch games, close Hollow from the app switcher and reopen it.")
@@ -274,26 +274,12 @@ struct PlayerRoot: View {
                 Text("Size: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: game.pack.byteCount), countStyle: .file))")
                 if let note = game.importNote { Text(note).font(.caption).foregroundColor(.secondary) }
                 if let receipt = game.importReceipt {
-                    NavigationLink("Import Receipt") {
-                        List {
-                            Section(header: Text("Selected game data")) {
-                                Text(receipt.source).font(.headline)
-                                Text(receipt.selected).textSelection(.enabled)
-                                Text("Godot \(game.pack.version) · \(game.pack.fileCount) pack entries").font(.caption)
-                                if let note = game.importNote { Text(note).font(.caption) }
-                            }
-                            Section(header: Text("Companion files")) {
-                                Text("\(receipt.companions) files copied at import · \(ByteCountFormatter.string(fromByteCount: receipt.companionBytes, countStyle: .file))")
-                                ForEach(receipt.folders, id: \.self) { Label($0, systemImage: "folder") }
-                                Text(receipt.standalone ? "Single-file import. Use the complete ZIP or folder if the game needs external assets." : "Desktop executables and native libraries are excluded from companion files. Other archive folders outside the selected game folder are skipped.").font(.caption)
-                            }
-                        }.navigationTitle("Import Receipt")
-                    }
+                    NavigationLink("Import Receipt", destination: HollowDestination { ImportReceiptView(game: game, receipt: receipt) })
                 }
                 if let played = game.lastPlayed { Text("Last played: \(DateFormatter.localizedString(from: played, dateStyle: .medium, timeStyle: .short))").font(.caption) }
             }
             Section(header: Text("Launch & Compatibility")) {
-                NavigationLink("Check Installed Game & Save Files", destination: GameFileCheckView(game: game))
+                NavigationLink("Check Installed Game & Save Files", destination: HollowDestination { GameFileCheckView(game: game) })
                 if let journal = library.previousLaunch(game), ["starting", "running", "failed"].contains(journal.status) {
                     Text(journal.status == "starting" || journal.status == "failed" ? "The previous launch did not finish. Try Safe Launch and export a support report." : "The previous session ended without a recorded background transition. It may have been closed or interrupted.").font(.caption).foregroundColor(.orange)
                 }
@@ -330,10 +316,10 @@ struct PlayerRoot: View {
                 Text("Safe Launch uses OpenGL, a 30 FPS cap and the original companion files, with virtual controls and controller remapping disabled for the session.").font(.caption)
             }
             Section(header: Text("Saves & support")) {
-                NavigationLink("Game Files & Companion Folders", destination: GameFilesManager(game: game))
-                NavigationLink("Mods & Map Packs", destination: GameModsView(game: game))
-                NavigationLink("Saves, Backups & Transfers", destination: SaveManager(game: game))
-                NavigationLink("Storage, Offload & Shader Cache", destination: StorageManager(game: game))
+                NavigationLink("Game Files & Companion Folders", destination: HollowDestination { GameFilesManager(game: game) })
+                NavigationLink("Mods & Map Packs", destination: HollowDestination { GameModsView(game: game) })
+                NavigationLink("Saves, Backups & Transfers", destination: HollowDestination { SaveManager(game: game) })
+                NavigationLink("Storage, Offload & Shader Cache", destination: HollowDestination { StorageManager(game: game) })
                 Button("Export Support Report") {
                     do { sharedReport = try SupportReport.export(game: game, library: library); sharingReport = true }
                     catch { library.error = error.localizedDescription }
@@ -341,7 +327,7 @@ struct PlayerRoot: View {
                 Text("Play time: \(Int((game.playedSeconds ?? 0) / 60)) minutes").font(.caption)
             }
             Section(header: Text("Control layouts")) {
-                NavigationLink("Portable Setup: Controls, Pins & Launch Settings", destination: SetupTransfer(game: game))
+                NavigationLink("Portable Setup: Controls, Pins & Launch Settings", destination: HollowDestination { SetupTransfer(game: game) })
                 Button { quickSetupGame = game } label: { Label("Quick Game Setup", systemImage: "wand.and.stars") }
                 Button("Controller Bindings & Stick Mouse") { controllerTarget=game }
                 Menu("Apply a Preset") {
