@@ -8,6 +8,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)configureController:(BOOL)enabled;
 + (nullable UIViewController *)startPack:(NSString *)packPath
                                savePath:(NSString *)savePath
+                            contentPath:(NSString *)contentPath
+                           offlineSteam:(BOOL)offlineSteam
+                      legacyGDScript:(BOOL)legacyGDScript
                                renderer:(NSString *)renderer
                             engineMajor:(NSInteger)major
                             orientation:(NSString *)orientation
@@ -17,12 +20,14 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)setKey:(NSString *)key pressed:(BOOL)pressed;
 + (void)releaseKeys;
 + (void)logRuntimeConfiguration;
++ (void)recordStartupStage:(NSString *)stage;
 + (NSString *)launchFailureMessage;
 + (void)setMouseEnabled:(BOOL)enabled;
 + (void)moveMouse:(CGPoint)point fromView:(UIView *)view relative:(BOOL)relative NS_SWIFT_NAME(moveMouse(_:from:relative:));
 + (CGPoint)mousePositionInView:(UIView *)view NS_SWIFT_NAME(mousePosition(in:));
 + (void)setMouseButton:(NSInteger)button pressed:(BOOL)pressed;
 + (void)scrollMouse:(NSInteger)direction;
++ (void)configureGameSystemGestures;
 + (BOOL)mouseCaptured;
 + (BOOL)mouseCursorVisible;
 + (NSUInteger)mouseCursorRevision;

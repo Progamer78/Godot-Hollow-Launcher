@@ -1,7 +1,12 @@
 #import "PlayerRuntime.h"
 #import "Godot3API.h"
+#import "player_save_paths.h"
 #include <dlfcn.h>
 #include <atomic>
+#include <cstring>
+#include <unistd.h>
+#import <objc/runtime.h>
+#include "core/io/logger.h"
 #import "app_delegate_service.h"
 #import "godot_app_delegate.h"
 #import "godot_view_controller.h"
@@ -31,6 +36,7 @@ BOOL player_main_started = NO;
 static NSString *requested_renderer;
 static BOOL attempted = NO;
 static NSData *pending_script_key;
+extern uint8_t script_encryption_key[32];
 static std::atomic<bool> controller_override(false);
 bool player_should_filter_controller() { return controller_override.load(); }
 static const GP3API *godot3 = nullptr;
@@ -67,6 +73,20 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
 }
 
 @implementation PlayerRuntime
++ (void)configureGameSystemGestures {
+    BOOL hide = ![NSUserDefaults.standardUserDefaults objectForKey:@"hollowHideHomeIndicator"] || [NSUserDefaults.standardUserDefaults boolForKey:@"hollowHideHomeIndicator"];
+    UIWindow *window = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *candidate in ((UIWindowScene *)scene).windows) if (candidate.isKeyWindow) { window = candidate; break; }
+    }
+    UIViewController *root = window.rootViewController;
+    if (!root) return;
+    class_replaceMethod(root.class, @selector(prefersHomeIndicatorAutoHidden), imp_implementationWithBlock(^BOOL(id object) { return hide; }), "B@:");
+    class_replaceMethod(root.class, @selector(preferredScreenEdgesDeferringSystemGestures), imp_implementationWithBlock(^UIRectEdge(id object) { return hide ? UIRectEdgeAll : UIRectEdgeNone; }), "Q@:");
+    [root setNeedsUpdateOfHomeIndicatorAutoHidden];
+    [root setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
+}
 + (BOOL)configureScriptKey:(NSData *)key {
     if(attempted || (key && key.length!=32)) return NO;
     pending_script_key=[key copy]; return YES;
@@ -87,7 +107,7 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     }
     controller_override.store(enabled);
 }
-+ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
++ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content offlineSteam:(BOOL)offlineSteam legacyGDScript:(BOOL)legacyGDScript renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
     NSAssert([NSThread isMainThread], @"Godot starts on the main thread");
     NSString *reason = nil;
     if (attempted) reason = @"A runtime has already started. Close the app from the app switcher and reopen it to select a game.";
@@ -96,8 +116,30 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:1 userInfo:@{NSLocalizedDescriptionKey:reason}];
         return nil;
     }
+    if (!HollowPrepareSaveDirectory(savePath, error)) return nil;
+    if (setenv("HOLLOW_OFFLINE_STEAM", major == 4 && offlineSteam ? "1" : "0", 1) != 0 ||
+        setenv("HOLLOW_LEGACY_GDSCRIPT", major == 4 && legacyGDScript ? "1" : "0", 1) != 0) {
+        if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not configure the game's runtime compatibility."}];
+        return nil;
+    }
     attempted = YES;
+    // Independent of Godot's buffered logger: survives a hang in setup2 or
+    // scene loading. Keep the preceding attempt when retrying Safe Launch.
+    NSString *startup = [savePath stringByAppendingPathComponent:@"startup.log"];
+    NSString *previous = [savePath stringByAppendingPathComponent:@"startup.previous.log"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    if ([files fileExistsAtPath:startup]) {
+        [files removeItemAtPath:previous error:nil];
+        [files moveItemAtPath:startup toPath:previous error:nil];
+    }
+    [files createFileAtPath:startup contents:[NSData data] attributes:nil];
+    player_save_path = [savePath copy];
+    [self recordStartupStage:[NSString stringWithFormat:@"Hollow %@; Godot %ld; requested renderer %@; beginning engine setup", [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"development", (long)major, renderer]];
     player_orientation = [orientation copy];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:content withIntermediateDirectories:YES attributes:nil error:error] || setenv("HOLLOW_GAME_FILES", content.fileSystemRepresentation, 1) != 0 || chdir(content.fileSystemRepresentation) != 0) {
+        if (error && !*error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not open the game's companion files folder."}];
+        return nil;
+    }
     if (major == 3) {
         NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"Godot3Runtime.framework/Godot3Runtime"];
         void *image = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
@@ -116,8 +158,15 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
         }
         pending_script_key=nil;
         godot3->controllerOverride(controller_override.load());
-        return godot3->start(packPath, savePath, renderer, orientation, error);
+        UIViewController *controller = godot3->start(packPath, savePath, renderer, orientation, error);
+        // Upstream bootstrap changes cwd to its signed executable's directory.
+        // Restore loose-file lookup before the view starts the game's main scene.
+        if (chdir(content.fileSystemRepresentation) != 0) return nil;
+        return controller;
     }
+    std::memset(script_encryption_key,0,32);
+    if(pending_script_key) std::memcpy(script_encryption_key,pending_script_key.bytes,32);
+    pending_script_key=nil;
     player_save_path = [savePath copy];
     requested_renderer = [renderer copy];
     held_keys = [NSMutableDictionary new];
@@ -137,9 +186,21 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
         }
     }
     if (!started) {
+        [self recordStartupStage:@"Engine setup failed"];
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:2 userInfo:@{NSLocalizedDescriptionKey:@"Godot project initialization failed. Close and reopen the app before trying again. See the game's Saves/player.log in Files."}];
         return nil;
     }
+    // apple_embedded_main changes cwd during setup. Main scene loading starts
+    // later, when this controller is attached to the SwiftUI host.
+    if (chdir(content.fileSystemRepresentation) != 0) {
+        if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"The game's companion files folder became unavailable during startup."}];
+        return nil;
+    }
+    // Enable only through startup; restore the game's setting after its first
+    // frame so frequent game prints do not incur synchronous disk IO forever.
+    Logger::set_flush_stdout_on_print(true);
+    print_line("Godot Player: project configuration loaded; preparing game view.");
+    [self recordStartupStage:@"Project configuration loaded; preparing game view"];
     if (String(GLOBAL_GET("application/run/main_scene")).is_empty()) {
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:3 userInfo:@{NSLocalizedDescriptionKey:@"The pack has no main scene. It may be an incomplete or resource-only project. Close and reopen the app."}];
         return nil;
@@ -179,6 +240,20 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     print_line(String("Godot Player: SpineSprite registered = ") + (ClassDB::class_exists("SpineSprite") ? "yes" : "no"));
     print_line(String("Godot Player: built-in LimboAI BTPlayer registered = ") + (ClassDB::class_exists("BTPlayer") ? "yes" : "no"));
     print_line("Godot Player: compiled GDScript tokenizer formats = 100, 101");
+}
+
++ (void)recordStartupStage:(NSString *)stage {
+    if (!player_save_path) return;
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, stage];
+    NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:[player_save_path stringByAppendingPathComponent:@"startup.log"]];
+    if (!file) return;
+    @try {
+        [file seekToEndOfFile];
+        [file writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [file synchronizeFile];
+    } @catch (NSException *exception) {
+        NSLog(@"Could not write startup diagnostics: %@", exception.name);
+    } @finally { [file closeFile]; }
 }
 
 + (NSString *)launchFailureMessage {
@@ -289,7 +364,7 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     } else {
         position.x = CLAMP(position.x, 0, MAX(0, view.bounds.size.width * scale - 1));
         position.y = CLAMP(position.y, 0, MAX(0, view.bounds.size.height * scale - 1));
-        delta = position - old;
+        if (!relative) delta = position - old;
     }
     Ref<InputEventMouseMotion> event;
     event.instantiate();

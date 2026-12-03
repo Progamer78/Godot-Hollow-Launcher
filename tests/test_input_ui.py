@@ -5,6 +5,8 @@ import subprocess
 from unittest.mock import patch
 from contextlib import redirect_stdout
 import io
+import json
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("input_ui", ROOT / "tools/check_input_ui.py")
@@ -13,6 +15,25 @@ spec.loader.exec_module(ui)
 
 
 class InputSafetyTests(unittest.TestCase):
+    def test_result_requires_success_and_rejects_any_failure(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            output = Path(directory); source = output / "app-result.log"
+            source.write_text("PLAYER_INPUT_UI_PASS: all checks\nPLAYER_INPUT_UI_FAIL: late failure")
+            with self.assertRaisesRegex(RuntimeError, "smoke test failed"):
+                ui.wait_for_result(source, output, timeout=0)
+            self.assertIn("late failure", (output / "run.log").read_text())
+            source.write_text("PLAYER_INPUT_UI_CHECK: intermediate PASS")
+            with self.assertRaises(RuntimeError): ui.wait_for_result(source, output, timeout=0)
+            source.write_text("PLAYER_INPUT_UI_PASS: all checks")
+            ui.wait_for_result(source, output, timeout=0)
+
+    def test_missing_completion_fails_and_records_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            with self.assertRaisesRegex(RuntimeError, "no completion record"):
+                ui.wait_for_result(output / "absent", output, timeout=0)
+            self.assertIn("did not produce", (output / "run.log").read_text())
+
     def test_lifetime_selector_regression(self):
         self.assertEqual(ui.forbidden_callbacks("@objc func release() {}"), ["release"])
         self.assertEqual(ui.forbidden_callbacks("@objc(release) private func cleanUp() {}"), ["release"])
@@ -39,3 +60,29 @@ class InputSafetyTests(unittest.TestCase):
                     finally:
                         ui.cleanup_device("test-device")
             self.assertEqual(run.call_count, 2)
+
+    def test_both_checks_can_share_one_boot_and_cleanup(self):
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+        responses = [
+            json.dumps({"runtimes": [{"identifier": runtime, "version": "26.0", "isAvailable": True}]}),
+            json.dumps({"devices": {runtime: [{"name": "iPhone", "deviceTypeIdentifier": "phone"}]}}),
+            "shared-device\n",
+            "/sdk",
+        ]
+        with (
+            patch.object(ui.subprocess, "check_output", side_effect=responses) as output,
+            patch.object(ui.subprocess, "run") as run,
+            patch.object(ui, "cleanup_device") as cleanup,
+            patch.object(ui, "exercise_input") as exercise,
+            redirect_stdout(io.StringIO()),
+            tempfile.TemporaryDirectory() as directory,
+        ):
+            # The SDK lookup comes after the shared simulator is already booted.
+            with ui.booted_iphone("CombinedSmoke") as simulator:
+                ui.run(Path(directory), simulator=simulator)
+                self.assertEqual(exercise.call_args.args[-2:], ("shared-device", runtime))
+                cleanup.assert_not_called()
+            self.assertEqual(output.call_count, 4)
+            commands = [call.args[0][2] for call in run.call_args_list if call.args[0][1] == "simctl"]
+            self.assertEqual(commands, ["boot", "bootstatus"])
+            cleanup.assert_called_once_with("shared-device")

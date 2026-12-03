@@ -88,6 +88,7 @@ struct ControlButton: Codable, Identifiable, Equatable {
         if key.isEmpty { key = "Space" }
         if !["toggle", "repeat"].contains(behavior ?? "") { behavior = nil }
         if let keys = combo { combo = Array(Set(keys.map { String($0.trimmingCharacters(in: .whitespaces).prefix(32)) }.filter { !$0.isEmpty })).sorted().prefix(4).map { $0 } }
+        if HoldSpeedInput(rawValue: key) != nil { behavior = nil; combo = nil }
     }
 }
 
@@ -105,7 +106,20 @@ struct ControlProfile: Codable, Equatable {
     var highContrast: Bool?
     var haptics: Bool?
 
-    static let presetNames = ["Platformer", "RPG - WASD", "Analog gamepad", "Visual novel", "Mouse / trackpad"]
+    static let presetNames = ["Platformer", "RPG - WASD", "Analog gamepad", "Visual novel", "Mouse / trackpad", "3D - WASD + camera", "3D - Analog + camera", "Touch / physical controller"]
+    mutating func setMouseEnabled(_ enabled: Bool) {
+        mouseEnabled = enabled
+        if enabled {
+            if joystick?.mode == "floating" { joystick?.mode = "fixed" }
+            additionalJoysticks = additionalJoysticks.map { values in
+                values.map { value in
+                    var stick = value
+                    if stick.mode == "floating" { stick.mode = "fixed" }
+                    return stick
+                }
+            }
+        }
+    }
     static func preset(_ name: String) -> ControlProfile {
         var value = legacy(directions: name == "RPG - WASD" ? "wasd" : "arrows", extras: "Space,Shift")
         if name == "Analog gamepad" {
@@ -116,6 +130,15 @@ struct ControlProfile: Codable, Equatable {
         } else if name == "Mouse / trackpad" {
             value.mouseEnabled = true
             value.buttons = [ControlButton(label: "Left", key: "Mouse Left", x: 0.82, y: 0.86), ControlButton(label: "Right", key: "Mouse Right", x: 0.95, y: 0.86), ControlButton(label: "Back", key: "Escape", x: 0.1, y: 0.86)]
+        } else if name.hasPrefix("3D -") {
+            var stick = JoystickControl(); stick.x = 0.17; stick.y = 0.76
+            stick.up = "W"; stick.down = "S"; stick.left = "A"; stick.right = "D"
+            if name == "3D - Analog + camera" { stick.output = "gamepad" }
+            value.joystick = stick; value.mouseEnabled = true; value.mouseMode = "trackpad"
+            var gestures = TouchGestures(); gestures.cameraLook = "right"; gestures.cameraButton = "none"; value.gestures = gestures
+            value.buttons = [ControlButton(label: "Jump", key: name == "3D - Analog + camera" ? "Pad A" : "Space", x: 0.88, y: 0.82), ControlButton(label: "Use", key: name == "3D - Analog + camera" ? "Pad X" : "E", x: 0.88, y: 0.61), ControlButton(label: "Menu", key: "Escape", x: 0.10, y: 0.13)]
+        } else if name == "Touch / physical controller" {
+            value.buttons = []; value.joystick = nil; value.mouseEnabled = false
         }
         return value
     }
@@ -178,8 +201,49 @@ struct TouchGestures: Codable, Equatable {
     var twoFingerTap="Mouse Right"
     var threeFingerTap="Escape"
     var scroll=true
+    var scrollSpeed: Double?
+    var reverseScroll: Bool?
+    var edgeScroll: String?
+    var edgeScrollWidth: Double?
+    var cameraLook: String?
+    var cameraButton: String?
+    var cameraVerticalGain: Double?
+    var cameraInvertY: Bool?
+    var cameraMouseButton: Int? { cameraButton == "none" ? nil : (cameraButton == "left" ? 1 : 2) }
+    var cameraVerticalMultiplier: Double { (cameraVerticalGain ?? 1) * (cameraInvertY == true ? -1 : 1) }
+    var scrollPointsPerStep: Double { 24 / min(4, max(0.25, scrollSpeed ?? 1)) }
+    var twoFingerDrag: Bool?
+    var twoFingerDragButton: String?
+    var twoFingerDoubleTap: String?
+    var secondFingerClick: String?
+    var secondFingerButton: Int? { secondFingerClick == "left" ? 1 : (secondFingerClick == "right" ? 2 : nil) }
+    var dragMouseButton: Int { twoFingerDragButton == "right" ? 2 : 1 }
     mutating func constrain() {
+        if let speed = scrollSpeed { scrollSpeed = speed.isFinite ? min(4, max(0.25, speed)) : 1 }
+        if let width = edgeScrollWidth { edgeScrollWidth = width.isFinite ? min(80, max(20, width)) : 36 }
+        if let edge = edgeScroll, !["left", "right"].contains(edge) { edgeScroll = nil }
+        if let area = cameraLook, !["right", "full"].contains(area) { cameraLook = nil }
+        if let button = cameraButton, !["none", "left", "right"].contains(button) { cameraButton = nil }
+        if let gain = cameraVerticalGain { cameraVerticalGain = gain.isFinite ? min(2.5, max(0.25, gain)) : 1 }
+        if let key = twoFingerDoubleTap { twoFingerDoubleTap = String(key.prefix(32)) }
         twoFingerTap=String(twoFingerTap.prefix(32)); threeFingerTap=String(threeFingerTap.prefix(32))
+        if let click = secondFingerClick, !["left", "right"].contains(click) { secondFingerClick = nil }
+        if let button = twoFingerDragButton, !["left", "right"].contains(button) { twoFingerDragButton = nil }
+    }
+}
+
+struct MouseWheelMotion {
+    private var remainder: Double = 0
+    mutating func reset() { remainder = 0 }
+    mutating func steps(delta: Double, profile: TouchGestures) -> Int {
+        guard delta.isFinite else { return 0 }
+        remainder += delta * (profile.reverseScroll == true ? -1 : 1)
+        let count = max(-24, min(24, remainder / profile.scrollPointsPerStep))
+        let steps = Int(count.rounded(.towardZero))
+        remainder -= Double(steps) * profile.scrollPointsPerStep
+        // Do not keep a backlog of thousands of wheel events after a large jump.
+        if abs(count) == 24 { remainder = 0 }
+        return steps
     }
 }
 
