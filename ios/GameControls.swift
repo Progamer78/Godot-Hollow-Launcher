@@ -79,6 +79,7 @@ struct GameScreen: View {
     @State private var inputStatus = ""
     @State private var gameSpeed = 1.0
     @State private var gameMuted: Bool?
+    @State private var gamePaused = false
     @State private var launchReady = false
     @State private var sessionStart = Date()
     @State private var lastTick = Date.distantPast
@@ -104,27 +105,39 @@ struct GameScreen: View {
     }
 
     private var mouseActive: Bool {
-        launchReady && phase == .active && (profile.mouseEnabled || profile.controller?.mouseEnabled == true) && !editing && !showingKeyboard && !showingTools && !showingController && !showingGestures
+        launchReady && phase == .active && !gamePaused && (profile.mouseEnabled || profile.controller?.mouseEnabled == true) && !editing && !showingKeyboard && !showingTools && !showingController && !showingGestures
     }
 
     private func syncMouseMode() { controllerInput.stop(); PlayerRuntime.setMouseEnabled(mouseActive) }
 
-    var body: some View {
+    private var controllerActive: Bool {
+        launchReady && phase == .active && !editing && !showingTools && !showingKeyboard && !showingController && !showingGestures
+    }
+
+    private func configureController() {
+        controllerInput.configure(profile.controller, active: controllerActive,
+                                  gameplayEnabled: !menuOpen && !gamePaused, view: session.controller.view)
+    }
+
+    private var gameSurface: some View {
         ZStack {
             EngineView(controller: session.controller, ratio: session.aspectRatio, orientation: session.game.displayOrientation, inset: session.game.displayInset ?? 0)
                 .ignoresSafeArea()
-                .allowsHitTesting(!editing && !(mouseActive && profile.mouseEnabled))
+                .allowsHitTesting(!editing && !gamePaused && !(mouseActive && profile.mouseEnabled))
             if mouseActive {
                 MouseSurface(mode: profile.mouseMode, sensitivity: profile.mouseSensitivity, gestures: profile.gestures ?? TouchGestures()).ignoresSafeArea().allowsHitTesting(profile.mouseEnabled)
             }
             if editing { Color.black.opacity(0.18).ignoresSafeArea() }
             GeometryReader { area in
                 ZStack {
-                    if showButtons || editing { ForEach(profile.sticks) { stick in joystick(stick, in: area.size) } }
+                    if showButtons || editing {
+                        ForEach(profile.sticks) { stick in joystick(stick, in: area.size).allowsHitTesting(!gamePaused || editing) }
+                    }
                     if showButtons || editing {
                         ForEach(profile.buttons) { button in
                             control(button, in: area.size)
                                 .opacity(profile.opacity ?? 0.85)
+                                .allowsHitTesting(!gamePaused || editing)
                         }
                     }
                     if menuOpen || editing { menuPanel(in: area.size) }
@@ -153,6 +166,10 @@ struct GameScreen: View {
                     .frame(width: 1, height: 1).allowsHitTesting(false)
             }
         }
+    }
+
+    var body: some View {
+        gameSurface
         .ignoresSafeArea(.keyboard)
         .onChange(of: showingKeyboard) { _ in syncMouseMode() }
         .onChange(of: launchReady) { _ in syncMouseMode() }
@@ -160,7 +177,9 @@ struct GameScreen: View {
         .onChange(of: showingTools) { _ in syncMouseMode() }
         .onChange(of: editing) { _ in syncMouseMode() }
         .onChange(of: showingGestures) { _ in syncMouseMode() }
-        .onChange(of: menuOpen) { if $0 { controllerInput.stop() } }
+        .onChange(of: menuOpen) { _ in configureController() }
+        .onChange(of: gamePaused) { _ in PlayerRuntime.setMouseEnabled(mouseActive); configureController() }
+        .onReceive(controllerInput.shortcuts, perform: handleControllerShortcut)
         .sheet(isPresented:$showingGestures) {
             GestureEditor(value:profile.gestures ?? TouchGestures(),onSave:{ value in
                 profile.gestures=value
@@ -179,7 +198,7 @@ struct GameScreen: View {
         }
         .onReceive(heartbeat) { now in
             guard phase == .active else { return }
-            controllerInput.configure(profile.controller,active:launchReady && !editing && !menuOpen && !showingTools && !showingKeyboard && !showingController && !showingGestures,view:session.controller.view)
+            configureController()
             if launchReady {
                 _ = ToolsBridge.send(["action": "tick"])
                 if !showingTools && !editing && !showingKeyboard && !showingController && !showingGestures {
@@ -198,6 +217,7 @@ struct GameScreen: View {
                 let status = ToolsBridge.send(["action": "status"])
                 if let speed = status.speed { gameSpeed = speed }
                 gameMuted = status.muted
+                if let paused = status.playbackPaused { gamePaused = paused }
                 if showPerformance { performance = status }
                 if showPins {
                     let pins = library.games.first { $0.id == session.id }?.savedCheats ?? []
@@ -240,7 +260,14 @@ struct GameScreen: View {
             syncMouseMode()
         }) { GameTools(gameID: session.id, state: toolsState) }
         .onAppear { toolsState.setSearchActive(phase == .active, send: ToolsBridge.send); GameInput.outputDevice=profile.controller?.enabled == true ? 0 : nil; UIApplication.shared.isIdleTimerDisabled = keepAwake; syncMouseMode() }
-        .onDisappear { toolsState.setSearchActive(false); controllerInput.stop(); GameInput.release(); PlayerRuntime.setMouseEnabled(false); UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            toolsState.setSearchActive(false)
+            controllerInput.stop()
+            GameInput.release()
+            if gamePaused { _ = ToolsBridge.send(["action": "playback_pause", "enabled": false]) }
+            PlayerRuntime.setMouseEnabled(false)
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onChange(of: phase) { value in
             toolsState.setSearchActive(value == .active)
             UIApplication.shared.isIdleTimerDisabled = keepAwake && value == .active
@@ -291,13 +318,7 @@ struct GameScreen: View {
                 }
             } else {
                 HStack(spacing: 16) {
-                    Button(showButtons ? "Hide Controls" : "Show Controls") {
-                        GameInput.release()
-                        if library.saveControls(profile, visible: !showButtons, for: session.id) {
-                            showButtons.toggle()
-                            menuOpen = false
-                        }
-                    }
+                    Button(showButtons ? "Hide Controls" : "Show Controls", action: toggleTouchControls)
                     Button(profile.mouseEnabled ? "Mouse: On" : "Mouse: Off") {
                         var updated = profile
                         updated.setMouseEnabled(!updated.mouseEnabled)
@@ -330,6 +351,9 @@ struct GameScreen: View {
                 }
                 Button("Release All Inputs") { controllerInput.stop(); GameInput.release() }
                 playbackControls.disabled(!launchReady)
+                Button(action: togglePlaybackPause) {
+                    Label(gamePaused ? "Resume Game" : "Pause Game", systemImage: gamePaused ? "play.fill" : "pause.fill")
+                }.disabled(!launchReady)
                 Button {
                     GameInput.release()
                     PlayerRuntime.setMouseEnabled(false)
@@ -366,23 +390,54 @@ struct GameScreen: View {
         HStack(spacing: 16) {
             Menu {
                 ForEach([0.5, 1, 1.5, 2, 3], id: \.self) { speed in
-                    Button(speed == 1 ? "Normal Speed" : String(format: "%g×", speed)) {
-                        let reply = ToolsBridge.send(["action": "options", "speed": speed])
-                        if let applied = reply.speed { gameSpeed = applied }
-                    }
+                    Button(speed == 1 ? "Normal Speed" : String(format: "%g×", speed)) { setGameSpeed(speed) }
                 }
             } label: {
                 Label(String(format: "Speed %g×", gameSpeed), systemImage: "speedometer")
             }
-            Button {
-                if let muted = gameMuted {
-                    let reply = ToolsBridge.send(["action": "options", "muted": !muted])
-                    if reply.ok { gameMuted = reply.muted }
-                }
-            } label: {
+            Button(action: toggleGameMute) {
                 Label(gameMuted == true ? "Unmute" : "Mute", systemImage: gameMuted == true ? "speaker.wave.2" : "speaker.slash")
             }.disabled(gameMuted == nil)
         }
+    }
+
+    private func handleControllerShortcut(_ shortcut: ControllerShortcut) {
+        guard controllerActive, !menuOpen || shortcut == .menu else { return }
+        switch shortcut {
+        case .menu: menuOpen.toggle()
+        case .pause: togglePlaybackPause()
+        case .fastForward: setGameSpeed(gameSpeed == 2 ? 1 : 2)
+        case .mute: toggleGameMute()
+        case .touchControls: toggleTouchControls()
+        }
+    }
+
+    private func toggleTouchControls() {
+        guard library.saveControls(profile, visible: !showButtons, for: session.id) else { return }
+        controllerInput.releaseGameplay()
+        GameInput.release()
+        showButtons.toggle()
+        menuOpen = false
+    }
+
+    private func setGameSpeed(_ speed: Double) {
+        let reply = ToolsBridge.send(["action": "options", "speed": speed])
+        if let applied = reply.speed { gameSpeed = applied }
+    }
+
+    private func toggleGameMute() {
+        guard let muted = gameMuted else { return }
+        let reply = ToolsBridge.send(["action": "options", "muted": !muted])
+        if reply.ok { gameMuted = reply.muted }
+    }
+
+    private func togglePlaybackPause() {
+        if !gamePaused {
+            controllerInput.releaseGameplay()
+            GameInput.release()
+        }
+        let reply = ToolsBridge.send(["action": "playback_pause", "enabled": !gamePaused])
+        if let paused = reply.playbackPaused { gamePaused = paused; menuOpen = false }
     }
 
     private func menuPoint(in size: CGSize) -> CGPoint {
@@ -440,10 +495,17 @@ struct GameScreen: View {
                 .font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
                 .frame(width: 44, height: 44)
                 .background(Color.black.opacity(menuOpen || editing ? 0.65 : 0.25)).clipShape(Circle())
+                .overlay(alignment: .bottomTrailing) {
+                    if gamePaused {
+                        Image(systemName: "pause.circle.fill").font(.system(size: 14)).foregroundColor(.white)
+                            .background(Color.black, in: Circle()).allowsHitTesting(false)
+                    }
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(PlainButtonStyle())
         .accessibilityLabel(editing ? "Move controls menu" : (menuOpen ? "Close controls menu" : "Open controls menu"))
+        .accessibilityValue(gamePaused ? "Game paused" : "")
         .accessibilityHint("Drag to move away from the game's buttons")
         .simultaneousGesture(DragGesture(minimumDistance: 8, coordinateSpace: .named("playerControls"))
             .updating($menuTranslation) { value, state, _ in state = value.translation }
@@ -557,19 +619,24 @@ private struct ControlButtonEditor: View {
     let onSave: (ControlButton) -> Void
     let onDelete: () -> Void
     let onCancel: () -> Void
+    private var inputs: [String] { HoldSpeedInput.allCases.map(\.rawValue) + ControlKeys.all }
     var body: some View {
         NavigationView {
             Form {
                 TextField("Button label", text: $button.label)
                 Picker("Input", selection: $button.key) {
-                    ForEach(ControlKeys.all.contains(button.key) ? ControlKeys.all : [button.key] + ControlKeys.all, id: \.self) { key in Text(key).tag(key) }
+                    ForEach(inputs.contains(button.key) ? inputs : [button.key] + inputs, id: \.self) { key in Text(key).tag(key) }
                 }
                 TextField("Custom key name",text:$button.key).autocapitalization(.none).disableAutocorrection(true)
-                Picker("Behavior", selection: Binding(get: { button.behavior ?? "hold" }, set: { button.behavior = $0 == "hold" ? nil : $0 })) {
-                    Text("Hold while touched").tag("hold"); Text("Tap to toggle").tag("toggle"); Text("Repeat while touched").tag("repeat")
+                if HoldSpeedInput(rawValue: button.key) != nil {
+                    Text("Hold to change the game's speed. Release to return to your previous speed.").font(.caption)
+                } else {
+                    Picker("Behavior", selection: Binding(get: { button.behavior ?? "hold" }, set: { button.behavior = $0 == "hold" ? nil : $0 })) {
+                        Text("Hold while touched").tag("hold"); Text("Tap to toggle").tag("toggle"); Text("Repeat while touched").tag("repeat")
+                    }
+                    TextField("Additional keys, comma-separated", text: Binding(get: { button.combo?.joined(separator: ",") ?? "" }, set: { value in button.combo = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } }))
+                    Text("Examples: Shift,W or Control,S. Toggle holds until tapped again; Release All Inputs always clears it.").font(.caption)
                 }
-                TextField("Additional keys, comma-separated", text: Binding(get: { button.combo?.joined(separator: ",") ?? "" }, set: { value in button.combo = value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } }))
-                Text("Examples: Shift,W or Control,S. Toggle holds until tapped again; Release All Inputs always clears it.").font(.caption)
                 Section(header: Text("Size")) {
                     Text("Width: \(Int(button.width))")
                     Slider(value: $button.width, in: 44...160, step: 2)

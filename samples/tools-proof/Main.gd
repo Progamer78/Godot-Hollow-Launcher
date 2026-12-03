@@ -89,6 +89,14 @@ func run_checks():
     tools.request({"action": "pause", "enabled": false})
     check(get_tree().paused, "original game pause preserved")
     get_tree().paused = false
+    check(tools.request({"action": "playback_pause", "enabled": true}).playbackPaused and get_tree().paused, "quick pause stops the active tree")
+    tools.request({"action": "pause", "enabled": true})
+    tools.request({"action": "pause", "enabled": false})
+    check(tools.request({"action": "status"}).playbackPaused and get_tree().paused, "closing game tools preserves quick pause")
+    tools.request({"action": "pause", "enabled": true})
+    check(not tools.request({"action": "playback_pause", "enabled": false}).playbackPaused and get_tree().paused, "resuming quick pause preserves tools pause")
+    tools.request({"action": "pause", "enabled": false})
+    check(not get_tree().paused, "last pause owner restores gameplay")
     var gone = load("res://Gone.gd").new()
     gone.name = "Gone"
     add_child(gone)

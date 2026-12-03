@@ -28,6 +28,7 @@ struct ToolReply: Decodable {
     var fps: Double? = nil
     var speed: Double? = nil
     var muted: Bool? = nil
+    var playbackPaused: Bool? = nil
     var frameMs: Double? = nil
     var processMs: Double? = nil
     var physicsMs: Double? = nil

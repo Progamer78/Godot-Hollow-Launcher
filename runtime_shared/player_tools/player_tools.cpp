@@ -316,11 +316,24 @@ Dictionary PlayerTools::undo() {
     Dictionary result; result["ok"] = true; result["message"] = "Previous value restored."; result["undoCount"] = history.size(); return result;
 }
 
-Dictionary PlayerTools::pause(bool enabled) {
+Dictionary PlayerTools::pause(bool enabled, bool playback) {
     SceneTree *scene = tree(); if (!scene) return failure("The game scene is not ready yet.");
-    if (enabled && !owns_pause) { previous_pause = scene->is_paused(); paused_tree = uint64_t(scene->get_instance_id()); owns_pause = true; scene->set_pause(true); }
-    if (!enabled && owns_pause) { if (uint64_t(scene->get_instance_id()) == paused_tree) scene->set_pause(previous_pause); owns_pause = false; }
-    Dictionary result; result["ok"] = true; return result;
+    const uint64_t instance = uint64_t(scene->get_instance_id());
+    if (paused_tree != instance) { owns_tools_pause = false; owns_playback_pause = false; }
+    const bool was_owned = owns_tools_pause || owns_playback_pause;
+    (playback ? owns_playback_pause : owns_tools_pause) = enabled;
+    const bool owned = owns_tools_pause || owns_playback_pause;
+    if (!was_owned && owned) {
+        previous_pause = scene->is_paused();
+        paused_tree = instance;
+        scene->set_pause(true);
+    } else if (was_owned && !owned) {
+        scene->set_pause(previous_pause);
+    }
+    Dictionary result;
+    result["ok"] = true;
+    result["playbackPaused"] = owns_playback_pause;
+    return result;
 }
 
 Dictionary PlayerTools::evaluate(const String &code) {
@@ -435,7 +448,7 @@ Dictionary PlayerTools::request(const Dictionary &command) {
     }
     if (action == "edit") return edit(command);
     if (action == "undo") return undo();
-    if (action == "pause") return pause(command.get("enabled", false));
+    if (action == "pause" || action == "playback_pause") return pause(command.get("enabled", false), action == "playback_pause");
     if (action == "evaluate") return evaluate(command.get("code", ""));
     if (action == "input" || action == "release_input") return input(command);
     if (action == "options" || action == "status") return options(command);
@@ -503,6 +516,7 @@ Dictionary PlayerTools::options(const Dictionary &command) {
         return failure("Game audio is not ready.");
     }
     result["speed"] = engine->get_time_scale();
+    result["playbackPaused"] = owns_playback_pause;
     const double fps = engine->get_frames_per_second();
     result["fps"] = fps > 0 && !Math::is_nan(fps) && !Math::is_inf(fps) ? fps : 0.0;
     result["frameMs"] = fps > 0 && !Math::is_nan(fps) && !Math::is_inf(fps) ? 1000.0 / fps : 0.0;

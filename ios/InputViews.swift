@@ -307,7 +307,10 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
         distance += hypot(delta.x, delta.y)
         if mode == "direct" && !PlayerRuntime.mouseCaptured() { GameInput.moveMouse(point, from: self, relative: false) }
-        else { GameInput.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity), from: self, relative: true) }
+        else {
+            let vertical = cameraTouch ? CGFloat(gestureProfile.cameraVerticalMultiplier) : 1
+            GameInput.moveMouse(CGPoint(x: delta.x * sensitivity, y: delta.y * sensitivity * vertical), from: self, relative: true)
+        }
         last = point
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {

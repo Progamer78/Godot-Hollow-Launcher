@@ -25,7 +25,7 @@ enum PlayerRuntime {
     static func mouseCursorVisible() -> Bool { cursorVisibilityReads += 1; return true }
     static func moveMouse(_ point: CGPoint, from view: UIView, relative: Bool) { if relative { motionEvents.append(point) } }
 }
-struct SmokeReply { let ok: Bool }
+struct SmokeReply { let ok: Bool; let speed: Double }
 
 // Feed touch positions through the real UIView event handlers. This does not
 // inject system gestures; it exercises the multi-finger state and releases.
@@ -39,10 +39,12 @@ final class SmokeTouch: UITouch {
 enum ToolsBridge {
     static var textChunks: [String] = []
     static var commands: [[String: Any]] = []
+    static var speed = 1.0
     static func send(_ command: [String: Any]) -> SmokeReply {
         commands.append(command)
         if let text = command["text"] as? String { textChunks.append(text) }
-        return SmokeReply(ok: true)
+        if command["action"] as? String == "options", let value = command["speed"] as? Double { speed = value }
+        return SmokeReply(ok: true, speed: speed)
     }
 }
 
@@ -190,6 +192,13 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         looking.state = .moved; looking.point.y += 15; mouse.touchesMoved([looking], with: nil)
         looking.state = .ended; mouse.touchesEnded([looking], with: nil)
         check(PlayerRuntime.mouseEvents.count == 2 && PlayerRuntime.mouseEvents[0].0 == 2 && PlayerRuntime.mouseEvents[0].1 && !PlayerRuntime.mouseEvents[1].1 && PlayerRuntime.motionEvents.last?.y == 15, "One-finger camera sends relative movement while holding and releasing right click")
+        camera.cameraInvertY = true; camera.cameraVerticalGain = 2
+        mouse.configureGestures(camera)
+        let inverted = SmokeTouch(); inverted.point = CGPoint(x: 65, y: 20)
+        mouse.touchesBegan([inverted], with: nil)
+        inverted.state = .moved; inverted.point.x += 8; inverted.point.y += 12; mouse.touchesMoved([inverted], with: nil)
+        inverted.state = .ended; mouse.touchesEnded([inverted], with: nil)
+        check(PlayerRuntime.motionEvents.last == CGPoint(x: 8, y: -24), "Camera inversion and vertical gain leave horizontal movement alone")
         camera.cameraButton = "none"; camera.edgeScroll = "right"; camera.edgeScrollWidth = 20; camera.scrollSpeed = 2
         mouse.configureGestures(camera)
         PlayerRuntime.mouseEvents = []; PlayerRuntime.scrollEvents = []; PlayerRuntime.motionEvents = []
@@ -203,6 +212,23 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         check(PlayerRuntime.mouseEvents.isEmpty, "No-button camera look does not generate a tap click")
         mouse.configureGestures(TouchGestures())
         record("PLAYER_INPUT_UI_CHECK: one-finger camera and independent edge scrolling PASS")
+        ToolsBridge.speed = 1.5
+        let fast = HoldSpeedInput.fast.rawValue, slow = HoldSpeedInput.slow.rawValue
+        GameInput.key(fast, pressed: true); GameInput.key(fast, pressed: true)
+        check(ToolsBridge.speed == 3, "Held fast forward doubles playback within the speed limit")
+        GameInput.key(fast, pressed: false)
+        check(ToolsBridge.speed == 3, "Another input still holding the speed modifier keeps it active")
+        GameInput.key(slow, pressed: true)
+        check(ToolsBridge.speed == 0.75, "Slow motion takes precedence over fast forward")
+        GameInput.key(slow, pressed: false)
+        check(ToolsBridge.speed == 3, "Speed returns to fast forward if it is still held")
+        GameInput.release()
+        check(ToolsBridge.speed == 1.5 && !GameInput.debugKeys.contains(fast), "Releasing all inputs restores the previous speed")
+        GameInput.key(slow, pressed: true)
+        ToolsBridge.speed = 1
+        GameInput.key(slow, pressed: false)
+        check(ToolsBridge.speed == 1, "Releasing a speed modifier preserves a newer change from the game")
+        record("PLAYER_INPUT_UI_CHECK: held playback speed and restoration PASS")
         record("PLAYER_INPUT_UI_CHECK: left/right two-finger drag and cancellation PASS")
         // Exercise the same updater used by the display-link callback directly.
         // Headless CI does not guarantee a rendered frame within a wall-clock

@@ -277,6 +277,23 @@ do {
     let neutral=decoded.controller!.stick(0.01,0)
     let moving=decoded.controller!.stick(0.7,0)
     require(neutral.0 == 0 && moving.0 > 0 && moving.0 < 1,"Physical controller deadzone retains analog strength")
+    var controllerWheel = decoded.controller!
+    controllerWheel.leftMode = "wheel"
+    controllerWheel.wheelRate = 40
+    controllerWheel.reverseWheel = true
+    controllerWheel.bindings["R3"] = ControllerShortcut.pause.rawValue
+    controllerWheel.constrain()
+    let reopenedWheel = try JSONDecoder().decode(ControllerProfile.self, from: JSONEncoder().encode(controllerWheel))
+    require(reopenedWheel == controllerWheel && reopenedWheel.usesWheel && reopenedWheel.wheelRate == 30, "Wheel rate, direction and controller shortcuts persist safely")
+    var wheelMotion = ControllerWheelMotion()
+    require(wheelMotion.steps(tilt: -1, elapsed: 0.05, rate: 20, reverse: false) == 1, "A new controller deflection responds immediately")
+    require(wheelMotion.steps(tilt: -1, elapsed: 0.025, rate: 20, reverse: false) == 0 && wheelMotion.steps(tilt: -1, elapsed: 0.025, rate: 20, reverse: false) == 1, "Continued wheel scrolling respects the configured rate")
+    require(wheelMotion.steps(tilt: 0, elapsed: 0.05, rate: 20, reverse: false) == 0 && wheelMotion.steps(tilt: -1, elapsed: 0.05, rate: 20, reverse: true) == -1, "Centering the stick clears the wheel and reversal changes direction")
+    var shortcutEdges = ControllerShortcutEdges()
+    require(shortcutEdges.presses([.menu]).isEmpty && shortcutEdges.presses([]).isEmpty, "A held button at connection does not trigger a shortcut")
+    require(shortcutEdges.presses([.menu]) == [.menu] && shortcutEdges.presses([.menu]).isEmpty, "An ongoing menu press fires once")
+    _ = shortcutEdges.presses([])
+    require(shortcutEdges.presses([.menu]) == [.menu], "Releasing the button allows the next menu press")
     let storedGame=reopened.games[0]
     let privateFolder=reopened.directory(storedGame.id)
     try FileManager.default.createDirectory(at:privateFolder,withIntermediateDirectories:true)

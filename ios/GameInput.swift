@@ -5,6 +5,7 @@ enum GameInput {
     static let padNames = ["Pad A", "Pad B", "Pad X", "Pad Y", "Pad L1", "Pad R1", "Pad Select", "Pad Start", "Pad L3", "Pad R3", "Pad Up", "Pad Down", "Pad Left", "Pad Right"]
     private static var padHolds: [String: Int] = [:]
     private static var keyCounts: [String: Int] = [:]
+    private static var heldPlayback = HeldPlaybackSpeed()
     static var outputDevice: Int?
     private(set) static var mouseButtons = Set<Int>()
     private(set) static var lastMouseEvent = ""
@@ -47,7 +48,16 @@ enum GameInput {
     static var axes: [Int: Double] = [:]
     private static var axisSources: [Int: [String:Double]] = [:]
     static func key(_ name: String, pressed: Bool) {
-        keyCounts[name] = max(0, (keyCounts[name] ?? 0) + (pressed ? 1 : -1))
+        let old = keyCounts[name] ?? 0
+        let next = max(0, old + (pressed ? 1 : -1))
+        keyCounts[name] = next
+        if HoldSpeedInput(rawValue: name) != nil {
+            if (old == 0) != (next == 0) {
+                let input = HoldSpeedInput.allCases.first { (keyCounts[$0.rawValue] ?? 0) > 0 }
+                updateHeldPlayback(input)
+            }
+            return
+        }
         if let button = padNames.firstIndex(of: name) {
             let old = padHolds[name] ?? 0, next = max(0, old + (pressed ? 1 : -1)); padHolds[name] = next
             if (old == 0) != (next == 0) { send(["action": "input", "kind": "button", "button": button, "pressed": next > 0]) }
@@ -63,6 +73,7 @@ enum GameInput {
         send(["action": "input", "kind": "axis", "axis": axis, "value": resolved])
     }
     static func release() {
+        if HoldSpeedInput.allCases.contains(where: { (keyCounts[$0.rawValue] ?? 0) > 0 }) { updateHeldPlayback(nil) }
         if outputDevice != nil {
             for (index,name) in padNames.enumerated() where (padHolds[name] ?? 0)>0 { send(["action":"input","kind":"button","button":index,"pressed":false]) }
             for axis in axes.keys { send(["action":"input","kind":"axis","axis":axis,"value":0]) }
@@ -72,6 +83,12 @@ enum GameInput {
         padHolds.removeAll(); keyCounts.removeAll(); axes.removeAll(); axisSources.removeAll()
         mouseButtons.removeAll(); lastMouseEvent = ""; pointerMotion = ""
         NotificationCenter.default.post(name: Notification.Name("GodotPlayerReleaseInputs"), object: nil)
+    }
+
+    private static func updateHeldPlayback(_ input: HoldSpeedInput?) {
+        heldPlayback.update(input, read: { ToolsBridge.send(["action": "status"]).speed }, write: { speed in
+            ToolsBridge.send(["action": "options", "speed": speed]).speed
+        })
     }
 
     @discardableResult

@@ -90,7 +90,8 @@ class PlayerTools : public PlayerToolsBase {
     std::set<uint64_t> discovery_seen;
     int virtual_pad = -1;
     int original_fps = -1;
-    bool owns_pause = false;
+    bool owns_tools_pause = false;
+    bool owns_playback_pause = false;
     bool previous_pause = false;
     uint64_t paused_tree = 0;
     Array rows;
@@ -113,7 +114,7 @@ class PlayerTools : public PlayerToolsBase {
     Dictionary scan(const String &search, const String &scope = "");
     Dictionary edit(const Dictionary &request, bool record = true);
     Dictionary undo();
-    Dictionary pause(bool enabled);
+    Dictionary pause(bool enabled, bool playback);
     Dictionary evaluate(const String &code);
     Dictionary input(const Dictionary &command);
     Dictionary options(const Dictionary &command);

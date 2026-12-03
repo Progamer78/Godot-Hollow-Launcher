@@ -15,6 +15,10 @@ struct GestureEditor: View {
                         Picker("Hold while looking", selection: Binding(get: { value.cameraButton ?? "right" }, set: { value.cameraButton = $0 })) {
                             Text("Right Click").tag("right"); Text("Left Click").tag("left"); Text("No button (captured mouse games)").tag("none")
                         }
+                        let vertical = Binding(get: { value.cameraVerticalGain ?? 1 }, set: { value.cameraVerticalGain = $0 })
+                        Text("Vertical sensitivity \(String(format: "%.2f", vertical.wrappedValue))×")
+                        Slider(value: vertical, in: 0.25...2.5, step: 0.25)
+                        Toggle("Invert vertical camera look", isOn: Binding(get: { value.cameraInvertY == true }, set: { value.cameraInvertY = $0 }))
                     }
                 }
                 Section(header: Text("Mouse wheel scrolling"), footer: Text("Slide vertically in the selected edge strip to scroll at the pointer, without moving it or clicking. This also works when two-finger dragging or second-finger clicking is enabled. Two-finger wheel scrolling is available when those gestures are off.")) {

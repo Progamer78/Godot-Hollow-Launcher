@@ -88,6 +88,7 @@ struct ControlButton: Codable, Identifiable, Equatable {
         if key.isEmpty { key = "Space" }
         if !["toggle", "repeat"].contains(behavior ?? "") { behavior = nil }
         if let keys = combo { combo = Array(Set(keys.map { String($0.trimmingCharacters(in: .whitespaces).prefix(32)) }.filter { !$0.isEmpty })).sorted().prefix(4).map { $0 } }
+        if HoldSpeedInput(rawValue: key) != nil { behavior = nil; combo = nil }
     }
 }
 
@@ -206,7 +207,10 @@ struct TouchGestures: Codable, Equatable {
     var edgeScrollWidth: Double?
     var cameraLook: String?
     var cameraButton: String?
+    var cameraVerticalGain: Double?
+    var cameraInvertY: Bool?
     var cameraMouseButton: Int? { cameraButton == "none" ? nil : (cameraButton == "left" ? 1 : 2) }
+    var cameraVerticalMultiplier: Double { (cameraVerticalGain ?? 1) * (cameraInvertY == true ? -1 : 1) }
     var scrollPointsPerStep: Double { 24 / min(4, max(0.25, scrollSpeed ?? 1)) }
     var twoFingerDrag: Bool?
     var twoFingerDragButton: String?
@@ -220,6 +224,7 @@ struct TouchGestures: Codable, Equatable {
         if let edge = edgeScroll, !["left", "right"].contains(edge) { edgeScroll = nil }
         if let area = cameraLook, !["right", "full"].contains(area) { cameraLook = nil }
         if let button = cameraButton, !["none", "left", "right"].contains(button) { cameraButton = nil }
+        if let gain = cameraVerticalGain { cameraVerticalGain = gain.isFinite ? min(2.5, max(0.25, gain)) : 1 }
         if let key = twoFingerDoubleTap { twoFingerDoubleTap = String(key.prefix(32)) }
         twoFingerTap=String(twoFingerTap.prefix(32)); threeFingerTap=String(threeFingerTap.prefix(32))
         if let click = secondFingerClick, !["left", "right"].contains(click) { secondFingerClick = nil }
