@@ -77,6 +77,8 @@ struct GameScreen: View {
     @State private var showingKeyboard = false
     @State private var debuggingInput = false
     @State private var inputStatus = ""
+    @State private var gameSpeed = 1.0
+    @State private var gameMuted: Bool?
     @State private var launchReady = false
     @State private var sessionStart = Date()
     @State private var lastTick = Date.distantPast
@@ -194,6 +196,8 @@ struct GameScreen: View {
             if now.timeIntervalSince(lastTick) >= 1 {
                 lastTick = now
                 let status = ToolsBridge.send(["action": "status"])
+                if let speed = status.speed { gameSpeed = speed }
+                gameMuted = status.muted
                 if showPerformance { performance = status }
                 if showPins {
                     let pins = library.games.first { $0.id == session.id }?.savedCheats ?? []
@@ -325,6 +329,7 @@ struct GameScreen: View {
                     Button(showPins ? "Hide Pinned Monitor" : "Show Pinned Monitor") { showPins.toggle(); menuOpen = false }
                 }
                 Button("Release All Inputs") { controllerInput.stop(); GameInput.release() }
+                playbackControls.disabled(!launchReady)
                 Button {
                     GameInput.release()
                     PlayerRuntime.setMouseEnabled(false)
@@ -355,6 +360,29 @@ struct GameScreen: View {
         }
         .padding(12).foregroundColor(.white)
         .background(Color.black.opacity(0.8)).cornerRadius(12)
+    }
+
+    private var playbackControls: some View {
+        HStack(spacing: 16) {
+            Menu {
+                ForEach([0.5, 1, 1.5, 2, 3], id: \.self) { speed in
+                    Button(speed == 1 ? "Normal Speed" : String(format: "%g×", speed)) {
+                        let reply = ToolsBridge.send(["action": "options", "speed": speed])
+                        if let applied = reply.speed { gameSpeed = applied }
+                    }
+                }
+            } label: {
+                Label(String(format: "Speed %g×", gameSpeed), systemImage: "speedometer")
+            }
+            Button {
+                if let muted = gameMuted {
+                    let reply = ToolsBridge.send(["action": "options", "muted": !muted])
+                    if reply.ok { gameMuted = reply.muted }
+                }
+            } label: {
+                Label(gameMuted == true ? "Unmute" : "Mute", systemImage: gameMuted == true ? "speaker.wave.2" : "speaker.slash")
+            }.disabled(gameMuted == nil)
+        }
     }
 
     private func menuPoint(in size: CGSize) -> CGPoint {

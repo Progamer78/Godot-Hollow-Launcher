@@ -78,6 +78,7 @@ struct GameTools: View {
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear {
             state.setInspectionActive(true, send: ToolsBridge.send)
+            speed = ToolsBridge.send(["action": "status"]).speed ?? 1
             GameInput.release()
             let reply = ToolsBridge.send(["action": "pause", "enabled": true])
             paused = reply.ok

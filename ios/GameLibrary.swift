@@ -57,8 +57,8 @@ enum RuntimeSelection {
             return "The selected runtime must match the pack's Godot major version."
         }
         guard [3, 4].contains(game.pack.major) else { return "This player supports Godot 3 and 4 projects." }
-        if game.pack.steamStartup == true {
-            return "This export loads the desktop GodotSteam module at startup. Import a standalone edition that does not require Steam. This pack can be kept in your library."
+        if game.pack.major == 3 && game.pack.steamStartup == true {
+            return "This Godot 3 export requires the desktop GodotSteam module. Use a standalone export without Steam."
         }
         if game.pack.requiresDotnet == true && !DotnetRuntime.bundled { return "This game needs a player build with the bundled Godot 4 C#/.NET runtime." }
         if game.pack.major == 4 && game.pack.minor > 7 { return "This pack needs a newer Godot runtime than 4.7.2." }
@@ -421,7 +421,8 @@ final class GameLibrary: ObservableObject {
         for path in [directory(game.id), gameFilesURL(game), saveURL(game)] { try? files.removeItem(at: path) }
     }
 
-    func prepare(_ game: Game, backupBeforeLaunch: Bool = true) throws {
+    @discardableResult
+    func prepare(_ game: Game, backupBeforeLaunch: Bool = true) throws -> PackInfo {
         guard !game.isOffloaded, files.fileExists(atPath: packURL(game).path) else {
             throw PackError.invalid("The game data is not installed. Use Reinstall / Replace Game on this game's page. Your saves and settings are still available.")
         }
@@ -436,6 +437,7 @@ final class GameLibrary: ObservableObject {
             do { _ = try vault.automaticBackup(game.id, event: "launch") }
             catch { throw LaunchPreparationError.backup(error.localizedDescription) }
         }
+        return info
     }
 
     func checkFiles(_ game: Game) -> [GameFileCheck] {

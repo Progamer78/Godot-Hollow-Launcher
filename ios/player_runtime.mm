@@ -107,7 +107,7 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     }
     controller_override.store(enabled);
 }
-+ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
++ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content offlineSteam:(BOOL)offlineSteam legacyGDScript:(BOOL)legacyGDScript renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
     NSAssert([NSThread isMainThread], @"Godot starts on the main thread");
     NSString *reason = nil;
     if (attempted) reason = @"A runtime has already started. Close the app from the app switcher and reopen it to select a game.";
@@ -117,6 +117,11 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
         return nil;
     }
     if (!HollowPrepareSaveDirectory(savePath, error)) return nil;
+    if (setenv("HOLLOW_OFFLINE_STEAM", major == 4 && offlineSteam ? "1" : "0", 1) != 0 ||
+        setenv("HOLLOW_LEGACY_GDSCRIPT", major == 4 && legacyGDScript ? "1" : "0", 1) != 0) {
+        if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"Could not configure the game's runtime compatibility."}];
+        return nil;
+    }
     attempted = YES;
     // Independent of Godot's buffered logger: survives a hang in setup2 or
     // scene loading. Keep the preceding attempt when retrying Safe Launch.

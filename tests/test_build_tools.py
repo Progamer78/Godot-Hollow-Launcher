@@ -163,7 +163,11 @@ class BuildToolsTests(unittest.TestCase):
         archive = ROOT / ".cache/source.zip"
         if not engine.is_dir() and not archive.is_file():
             self.skipTest("Official Godot 4 source unavailable")
-        names = ["modules/gdscript/gdscript_tokenizer_buffer.h", "modules/gdscript/gdscript_tokenizer_buffer.cpp", "core/extension/gdextension_manager.cpp"]
+        names = [
+            "modules/gdscript/gdscript_tokenizer_buffer.h", "modules/gdscript/gdscript_tokenizer_buffer.cpp",
+            "core/extension/gdextension_manager.cpp", "core/object/script_language.cpp", "core/config/project_settings.cpp",
+            "modules/gdscript/gdscript_parser.cpp",
+        ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name in names:
@@ -188,6 +192,10 @@ class BuildToolsTests(unittest.TestCase):
             self.assertEqual((root / "notice.txt").read_text(), notice)
             self.assertIn("MODULE_LIMBOAI_ENABLED", (root / "engine" / names[2]).read_text())
             self.assertIn("imported library is not loaded", (root / "engine" / names[2]).read_text())
+            self.assertIn('c.get("is_abstract", false), c.get("is_tool", false)', (root / "engine" / names[3]).read_text())
+            parser = (root / "engine" / names[5]).read_text()
+            self.assertIn('std::getenv("HOLLOW_LEGACY_GDSCRIPT")', parser)
+            self.assertIn('SNAME("Resource")) &&', parser)
             with self.assertRaises(RuntimeError):
                 tool.prepare(root / "engine", source, root / "report.json", root / "notice.txt", verify_revision=False)
 

@@ -26,6 +26,8 @@ struct ToolReply: Decodable {
     let undoCount: Int?
     var ready: Bool? = nil
     var fps: Double? = nil
+    var speed: Double? = nil
+    var muted: Bool? = nil
     var frameMs: Double? = nil
     var processMs: Double? = nil
     var physicsMs: Double? = nil

@@ -51,6 +51,42 @@ def builtin_extension(engine):
             '#endif\n\t\t\tLoadStatus err = load_extension(s);')
 
 
+def legacy_script_classes(engine):
+    # Godot 4.0/4.1 exports have a global class cache, but predate these two
+    # metadata flags. Default to the ordinary non-tool, non-abstract class.
+    required = ' || !c.has("is_abstract") || !c.has("is_tool")'
+    for relative, expected in (("core/object/script_language.cpp", 2), ("core/config/project_settings.cpp", 1)):
+        path = engine / relative
+        source = path.read_text(encoding="utf-8")
+        if source.count(required) != expected:
+            raise RuntimeError(f"Legacy script class patch anchor mismatch in {relative}")
+        source = source.replace(required, "").replace('c["is_abstract"], c["is_tool"]', 'c.get("is_abstract", false), c.get("is_tool", false)')
+        path.write_text(source, encoding="utf-8", newline="\n")
+
+    # Keep the current parser restriction for newer projects and editor use.
+    # Older exports could already contain class_name on scene subresources.
+    parser = engine / "modules/gdscript/gdscript_parser.cpp"
+    replace(parser, '#include "gdscript_parser.h"', '#include "gdscript_parser.h"\n#include <cstdlib>\n#include <cstring>')
+    replace(parser, 'if (script_path.begins_with("res://") && script_path.contains("::")) {',
+            'const char *legacy_classes = std::getenv("HOLLOW_LEGACY_GDSCRIPT");\n'
+            '\tif (script_path.begins_with("res://") && script_path.contains("::") &&\n'
+            '\t\t\t(!legacy_classes || std::strcmp(legacy_classes, "1") != 0)) {')
+
+
+def legacy_script_node_exports(engine):
+    parser = engine / "modules/gdscript/gdscript_parser.cpp"
+    text = parser.read_text(encoding="utf-8")
+    guard = 'variable->export_info.hint == PROPERTY_HINT_NODE_TYPE && !ClassDB::is_parent_class(p_class->base_type.native_type, SNAME("Node"))'
+    if text.count(guard) != 2:
+        raise RuntimeError("Legacy node export patch anchor mismatch")
+    # A few legacy Resource scripts exported optional Node references. Keep
+    # the rule for newer exports; those declarations could already ship in 4.1.
+    text = text.replace(guard, guard +
+            ' &&\n\t\t\t!(ClassDB::is_parent_class(p_class->base_type.native_type, SNAME("Resource")) &&\n'
+            '\t\t\t\tstd::getenv("HOLLOW_LEGACY_GDSCRIPT") && std::strcmp(std::getenv("HOLLOW_LEGACY_GDSCRIPT"), "1") == 0)')
+    parser.write_text(text, encoding="utf-8", newline="\n")
+
+
 def prepare(engine, limbo, report, notice, verify_revision=True):
     target = engine / "modules/limboai"
     if target.exists():
@@ -64,10 +100,12 @@ def prepare(engine, limbo, report, notice, verify_revision=True):
     shutil.copytree(limbo, target, ignore=shutil.ignore_patterns(".git", "godot-cpp", "demo", "tests", ".github"))
     tokenizer(engine)
     builtin_extension(engine)
+    legacy_script_classes(engine)
+    legacy_script_node_exports(engine)
     notice.parent.mkdir(parents=True, exist_ok=True)
     notice.write_text((limbo / "LICENSE.md").read_text(encoding="utf-8"), encoding="utf-8")
     report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(json.dumps({"legacy_tokenizers": [100, 101], "limboai": "1.8.1", "revision": LIMBO_REVISION, "linkage": "static built-in module; imported libraries remain blocked"}, indent=2) + "\n")
+    report.write_text(json.dumps({"legacy_tokenizers": [100, 101], "legacy_script_class_cache": True, "limboai": "1.8.1", "revision": LIMBO_REVISION, "linkage": "static built-in module; imported libraries remain blocked"}, indent=2) + "\n")
     print("Bundled LimboAI 1.8.1:", LIMBO_REVISION)
 
 

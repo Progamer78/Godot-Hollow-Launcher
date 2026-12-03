@@ -47,6 +47,11 @@ func run_checks():
     var performance = tools.request({"action": "status"})
     check(performance.ok and performance.fps >= 0 and performance.frameMs >= 0, "performance HUD has numeric FPS and frame interval")
     check(performance.processMs >= 0 and performance.physicsMs >= 0 and performance.engineMemoryBytes >= 0, "performance monitors return nonnegative runtime measurements")
+    var was_muted = performance.muted
+    var playback = tools.request({"action":"options","speed":1.5,"muted":true})
+    check(playback.ok and playback.speed == 1.5 and playback.muted, "playback options apply game speed and master bus mute")
+    playback = tools.request({"action":"options","speed":performance.speed,"muted":was_muted})
+    check(playback.ok and playback.speed == performance.speed and playback.muted == was_muted, "playback options restore previous speed and mute state")
     check((performance.fps == 0 and performance.frameMs == 0) or abs(performance.fps * performance.frameMs - 1000.0) < 0.01, "frame interval is consistent with observed FPS")
     stats_resource = load("res://Stats.gd").new()
     edit(".money", "999")

@@ -11,12 +11,14 @@
 #include "scene/main/window.h"
 #include "core/input/input.h"
 #include "core/config/engine.h"
+#include "servers/audio/audio_server.h"
 #else
 #include "core/script_language.h"
 #include "scene/main/viewport.h"
 #include "core/os/input.h"
 #include "core/os/keyboard.h"
 #include "core/engine.h"
+#include "servers/audio_server.h"
 #endif
 
 static uint64_t parse_id(const String &text) {
@@ -489,6 +491,18 @@ Dictionary PlayerTools::options(const Dictionary &command) {
         engine->set_time_scale(speed);
     }
     Dictionary result; result["ok"] = true;
+    AudioServer *audio = AudioServer::get_singleton();
+    if (audio && audio->get_bus_count() > 0) {
+        if (command.has("muted")) {
+            Variant muted = command["muted"];
+            if (muted.get_type() != Variant::BOOL) return failure("Choose muted or unmuted.");
+            audio->set_bus_mute(0, bool(muted));
+        }
+        result["muted"] = audio->is_bus_mute(0);
+    } else if (command.has("muted")) {
+        return failure("Game audio is not ready.");
+    }
+    result["speed"] = engine->get_time_scale();
     const double fps = engine->get_frames_per_second();
     result["fps"] = fps > 0 && !Math::is_nan(fps) && !Math::is_inf(fps) ? fps : 0.0;
     result["frameMs"] = fps > 0 && !Math::is_nan(fps) && !Math::is_inf(fps) ? 1000.0 / fps : 0.0;

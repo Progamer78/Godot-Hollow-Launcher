@@ -9,6 +9,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable UIViewController *)startPack:(NSString *)packPath
                                savePath:(NSString *)savePath
                             contentPath:(NSString *)contentPath
+                           offlineSteam:(BOOL)offlineSteam
+                      legacyGDScript:(BOOL)legacyGDScript
                                renderer:(NSString *)renderer
                             engineMajor:(NSInteger)major
                             orientation:(NSString *)orientation
