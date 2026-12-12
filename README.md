@@ -4,7 +4,7 @@ A iOS app that lets you import and play Godot games directly on your iPhone with
 
 Supports Godot 3 and 4, with features like:
 
-- Importing `.pck` files through the Files app
+- Importing `.pck`, `.exe`, `.zip`, `.apk` files through the Files app
 - Customizable on-screen buttons, joysticks, and mouse controls
 - Keyboard and controller support
 - Portrait and landscape modes
