@@ -96,6 +96,20 @@ def adapt_godot47(module):
             path.write_text(updated, encoding="utf-8")
 
 
+def adapt_godot3_43(module):
+    # Spine 4.3 names the constructor parameter `controller`, shadowing the
+    # non-const Ref<SpineController> member inside SpineControllerOperation.
+    track = module / "SpineAnimationTrack.cpp"
+    text = track.read_text(encoding="utf-8")
+    old = ("SpineControllerOperation(const Ref<SpineController> &controller) : controller(controller) {\n"
+           "\t\tcontroller->begin_native_operation();")
+    new = ("SpineControllerOperation(const Ref<SpineController> &controller) : controller(controller) {\n"
+           "\t\tthis->controller->begin_native_operation();")
+    if text.count(old) != 1:
+        raise RuntimeError("Unexpected SpineAnimationTrack.cpp constructor layout for Godot 3.")
+    track.write_text(text.replace(old, new), encoding="utf-8")
+
+
 def prepare(engine, source, version, report, notice, *, verify_revision=True, engine_major=4):
     if version not in REVISIONS:
         raise ValueError(f"Unsupported Spine runtime version: {version}")
@@ -112,7 +126,10 @@ def prepare(engine, source, version, report, notice, *, verify_revision=True, en
             if actual != REVISIONS[version]:
                 raise RuntimeError(f"Unexpected Spine source revision: {actual}")
         module = source / "spine-godot/spine_godot"
-        cpp = source / "spine-cpp/spine-cpp"
+        cpp_candidates = (source / "spine-cpp/spine-cpp", source / "spine-cpp")
+        cpp = next((candidate for candidate in cpp_candidates if (candidate / "include/spine/Version.h").is_file()), None)
+        if cpp is None:
+            raise RuntimeError("Spine C++ source directory is missing.")
         version_header = (cpp / "include/spine/Version.h").read_text(encoding="utf-8")
         if not re.search(r'#define\s+SPINE_VERSION_STRING\s+"' + re.escape(version) + '"', version_header):
             raise RuntimeError("Spine C++ source version does not match the selected module.")
@@ -130,8 +147,18 @@ def prepare(engine, source, version, report, notice, *, verify_revision=True, en
         shutil.copytree(module, target)
         shutil.copytree(cpp, target / "spine-cpp")
         if engine_major == 4:
-            adapt_godot47(target)
-        elif engine_major != 3:
+            if version in ("4.1", "4.2"):
+                adapt_godot47(target)
+                compatibility = COMPATIBILITY_REVISION
+            else:
+                compatibility = "upstream-godot4.7-api"
+        elif engine_major == 3:
+            if version == "4.3":
+                adapt_godot3_43(target)
+                compatibility = "upstream-godot3-api-controller-fix"
+            else:
+                compatibility = "upstream-godot3-api"
+        else:
             raise ValueError("Spine staging supports Godot 3 or 4 only")
         # Upstream places the module beside its engine checkout. We put it in
         # modules/ so Godot's normal module discovery and registration apply.
@@ -140,7 +167,7 @@ def prepare(engine, source, version, report, notice, *, verify_revision=True, en
         notice.parent.mkdir(parents=True, exist_ok=True)
         notice.write_text(license_text, encoding="utf-8")
         metadata["classes"] = list(REQUIRED_CLASSES)
-        metadata["godot_compatibility"] = COMPATIBILITY_REVISION if engine_major == 4 else "upstream-godot3-api"
+        metadata["godot_compatibility"] = compatibility
         metadata["engine_major"] = engine_major
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")

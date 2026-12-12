@@ -87,6 +87,31 @@ def legacy_script_node_exports(engine):
     parser.write_text(text, encoding="utf-8", newline="\n")
 
 
+def validated_call_null_guard(engine):
+    # Template release builds normally omit null/freed-instance checks on typed
+    # validated MethodBind calls, turning a missing Spine/extension resource
+    # into a null `this` dereference. Keep release execution safe cleanly.
+    vm = engine / "modules/gdscript/gdscript_vm.cpp"
+    text = vm.read_text(encoding="utf-8")
+    old = "#else\n\t\t\t\tObject *base_obj = *VariantInternal::get_object(base);\n#endif"
+    new = ("#else\n"
+           "\t\t\t\tbool freed = false;\n"
+           "\t\t\t\tObject *base_obj = base->get_validated_object_with_check(freed);\n"
+           "\t\t\t\tif (unlikely(freed)) {\n"
+           "\t\t\t\t\tERR_PRINT(METHOD_CALL_ON_FREED_INSTANCE_ERROR(method));\n"
+           "\t\t\t\t\tretvalue = _get_default_variant_for_data_type(return_type);\n"
+           "\t\t\t\t\tOPCODE_BREAK;\n"
+           "\t\t\t\t} else if (unlikely(!base_obj)) {\n"
+           "\t\t\t\t\tERR_PRINT(METHOD_CALL_ON_NULL_VALUE_ERROR(method));\n"
+           "\t\t\t\t\tretvalue = _get_default_variant_for_data_type(return_type);\n"
+           "\t\t\t\t\tOPCODE_BREAK;\n"
+           "\t\t\t\t}\n"
+           "#endif")
+    if text.count(old) != 2:
+        raise RuntimeError(f"Release VM null-guard anchor count mismatch in {vm.name}: {text.count(old)}")
+    vm.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+
 def prepare(engine, limbo, report, notice, verify_revision=True):
     target = engine / "modules/limboai"
     if target.exists():
@@ -102,10 +127,11 @@ def prepare(engine, limbo, report, notice, verify_revision=True):
     builtin_extension(engine)
     legacy_script_classes(engine)
     legacy_script_node_exports(engine)
+    validated_call_null_guard(engine)
     notice.parent.mkdir(parents=True, exist_ok=True)
     notice.write_text((limbo / "LICENSE.md").read_text(encoding="utf-8"), encoding="utf-8")
     report.parent.mkdir(parents=True, exist_ok=True)
-    report.write_text(json.dumps({"legacy_tokenizers": [100, 101], "legacy_script_class_cache": True, "limboai": "1.8.1", "revision": LIMBO_REVISION, "linkage": "static built-in module; imported libraries remain blocked"}, indent=2) + "\n")
+    report.write_text(json.dumps({"legacy_tokenizers": [100, 101], "legacy_script_class_cache": True, "validated_release_null_guard": True, "limboai": "1.8.1", "revision": LIMBO_REVISION, "linkage": "static built-in module; imported libraries remain blocked"}, indent=2) + "\n")
     print("Bundled LimboAI 1.8.1:", LIMBO_REVISION)
 
 

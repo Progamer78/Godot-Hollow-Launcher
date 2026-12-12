@@ -166,7 +166,7 @@ class BuildToolsTests(unittest.TestCase):
         names = [
             "modules/gdscript/gdscript_tokenizer_buffer.h", "modules/gdscript/gdscript_tokenizer_buffer.cpp",
             "core/extension/gdextension_manager.cpp", "core/object/script_language.cpp", "core/config/project_settings.cpp",
-            "modules/gdscript/gdscript_parser.cpp",
+            "modules/gdscript/gdscript_parser.cpp", "modules/gdscript/gdscript_vm.cpp",
         ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -196,6 +196,10 @@ class BuildToolsTests(unittest.TestCase):
             parser = (root / "engine" / names[5]).read_text()
             self.assertIn('std::getenv("HOLLOW_LEGACY_GDSCRIPT")', parser)
             self.assertIn('SNAME("Resource")) &&', parser)
+            vm = (root / "engine" / names[6]).read_text()
+            self.assertEqual(vm.count("ERR_PRINT(METHOD_CALL_ON_FREED_INSTANCE_ERROR(method));"), 2)
+            self.assertEqual(vm.count("ERR_PRINT(METHOD_CALL_ON_NULL_VALUE_ERROR(method));"), 2)
+            self.assertNotIn("Object *base_obj = *VariantInternal::get_object(base);", vm)
             with self.assertRaises(RuntimeError):
                 tool.prepare(root / "engine", source, root / "report.json", root / "notice.txt", verify_revision=False)
 
@@ -481,6 +485,63 @@ class BuildToolsTests(unittest.TestCase):
             module("prepare_spine").prepare(root / "engine", root / "unused", "none", root / "report.json", root / "notice.txt")
             self.assertFalse((root / "engine/modules/spine_godot").exists())
             self.assertFalse((root / "notice.txt").exists())
+
+    def test_bundled_spine_43_layout_and_godot3_controller_fix(self):
+        tool = module("prepare_spine")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            module_dir = source / "spine-godot/spine_godot"
+            module_dir.mkdir(parents=True)
+            registry = "\n".join("GDREGISTER_CLASS(" + c + ");" for c in tool.REQUIRED_CLASSES)
+            (module_dir / "register_types.cpp").write_text(registry)
+            (module_dir / "SpineCommon.h").write_text('#include "core/error/error_macros.h"\n')
+            (module_dir / "SpineSprite.h").write_text("#if VERSION_MAJOR >= 4 && VERSION_MINOR >= 7\n#include <RenderingServer>\n#else\nRS::ARRAY_MAX\n#endif\n")
+            (module_dir / "SpineAnimationTrack.cpp").write_text(
+                "SpineControllerOperation(const Ref<SpineController> &controller) : controller(controller) {\n"
+                "\t\tcontroller->begin_native_operation();\n\t}\n"
+            )
+            (module_dir / "SCsub").write_text('env.Append(CPPPATH=["#../spine_godot/spine-cpp/include"])\nenv_spine_runtime.Append(CPPPATH=["#../spine_godot/spine-cpp/include"])')
+            header = source / "spine-cpp/include/spine/Version.h"
+            header.parent.mkdir(parents=True)
+            header.write_text('#define SPINE_VERSION_STRING "4.3"')
+            license_text = "Spine Runtimes License Agreement\nOriginal 4.3 notice"
+            (source / "LICENSE").write_text(license_text)
+
+            report4 = tool.prepare(root / "engine4", source, "4.3", root / "report4.json", root / "notice4.txt", verify_revision=False, engine_major=4)
+            installed4 = root / "engine4/modules/spine_godot"
+            self.assertTrue((installed4 / "spine-cpp/include/spine/Version.h").is_file())
+            self.assertIn("RS::ARRAY_MAX", (installed4 / "SpineSprite.h").read_text())
+            self.assertNotIn("callable_mp.h", (installed4 / "SpineCommon.h").read_text())
+            self.assertEqual(report4["godot_compatibility"], "upstream-godot4.7-api")
+
+            report3 = tool.prepare(root / "engine3", source, "4.3", root / "report3.json", root / "notice3.txt", verify_revision=False, engine_major=3)
+            installed3 = root / "engine3/modules/spine_godot"
+            self.assertIn("this->controller->begin_native_operation();", (installed3 / "SpineAnimationTrack.cpp").read_text())
+            self.assertEqual(report3["godot_compatibility"], "upstream-godot3-api-controller-fix")
+
+    def test_patch_dotnet_guards_pure_gdscript_projects(self):
+        engine = ROOT / ".cache/godot-source"
+        archive = ROOT / ".cache/source.zip"
+        if not engine.is_dir() and not archive.is_file():
+            self.skipTest("Official Godot 4 source unavailable")
+        names = ["modules/mono/mono_gd/gd_mono.cpp", "modules/mono/SCsub"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in names:
+                target = root / "engine" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if engine.is_dir():
+                    shutil.copy2(engine / name, target)
+                else:
+                    with zipfile.ZipFile(archive) as z:
+                        target.write_bytes(z.read("godot-4.7.2-stable/" + name))
+            module("patch_dotnet").patch(root / "engine")
+            gd_mono = (root / "engine/modules/mono/mono_gd/gd_mono.cpp").read_text()
+            self.assertIn("hollow_has_managed_game_assemblies()", gd_mono)
+            self.assertIn('name.begins_with("data_" + assembly + "_")', gd_mono)
+            self.assertIn("res://.godot/mono/publish", gd_mono)
+            self.assertNotIn('OS::get_singleton()->has_feature("dotnet")', gd_mono)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,41 @@ def patch(engine, proof=False):
     cpp = mono / 'mono_gd/gd_mono.cpp'
     replace(cpp, 'GDMono *GDMono::singleton = nullptr;', '''extern int hollow_dotnet_initialize(const char *, const char *, int, const char **, const char **, void **, unsigned int *);
 extern "C" int coreclr_create_delegate(void *, unsigned int, const char *, const char *, const char *, void **);
+#ifndef TOOLS_ENABLED
+static bool hollow_has_managed_game_assemblies() {
+    const String assembly = Path::get_csharp_project_name();
+    if (assembly.is_empty() || assembly.get_file() != assembly || assembly.contains(":")) {
+        return false;
+    }
+    Ref<DirAccess> publish = DirAccess::open("res://.godot/mono/publish");
+    if (publish.is_valid()) {
+        publish->list_dir_begin();
+        for (String name = publish->get_next(); !name.is_empty(); name = publish->get_next()) {
+            if (publish->current_is_dir() && FileAccess::exists("res://.godot/mono/publish/" + name + "/" + assembly + ".dll")) {
+                publish->list_dir_end();
+                return true;
+            }
+        }
+        publish->list_dir_end();
+    }
+    const String content = OS::get_singleton()->get_resource_dir();
+    if (!content.is_empty()) {
+        Ref<DirAccess> external = DirAccess::open(content);
+        if (external.is_valid()) {
+            external->list_dir_begin();
+            for (String name = external->get_next(); !name.is_empty(); name = external->get_next()) {
+                const String candidate = content.path_join(name);
+                if (external->current_is_dir() && name.begins_with("data_" + assembly + "_") && FileAccess::exists(candidate.path_join(assembly + ".dll"))) {
+                    external->list_dir_end();
+                    return true;
+                }
+            }
+            external->list_dir_end();
+        }
+    }
+    return false;
+}
+#endif
 GDMono *GDMono::singleton = nullptr;''')
     text = cpp.read_text(encoding='utf-8')
     import re
@@ -23,7 +58,7 @@ GDMono *GDMono::singleton = nullptr;''')
     return true;
 ''' + text[match.end():]
     cpp.write_text(text, encoding='utf-8')
-    replace(cpp, 'return OS::get_singleton()->has_feature("dotnet");', 'return DirAccess::exists("res://.godot/mono/publish") || !String(ProjectSettings::get_singleton()->get_setting("dotnet/project/assembly_name", "")).is_empty();')
+    replace(cpp, 'return OS::get_singleton()->has_feature("dotnet");', 'return hollow_has_managed_game_assemblies();')
     scsub = mono / 'SCsub'
     with scsub.open('a', encoding='utf-8') as target:
         target.write('\nimport os\nenv_mono.Append(CPPPATH=[os.environ["HOLLOW_MONO_NATIVE"] + "/include/mono-2.0"])\n')

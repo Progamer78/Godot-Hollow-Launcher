@@ -118,7 +118,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             spine-godot/spine_godot
-            spine-cpp/spine-cpp
+            spine-cpp
       - name: Stage bundled animation runtime
         run: python3 tools/prepare_spine.py .cache/godot-source .cache/spine-runtimes --version "$SPINE_RUNTIME"
       - name: Stage Godot 3 animation runtime
