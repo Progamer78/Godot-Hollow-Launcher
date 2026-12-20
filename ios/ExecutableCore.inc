@@ -76,6 +76,9 @@ bool candidates(const std::vector<uint8_t> &b, std::vector<std::array<uint8_t, 3
         }
         else if((b[at]==0x66 || b[at]==0xf3) && b[at+1]==0x0f && (b[at+2]==0x6f || b[at+2]==0x10) && (b[at+3]&0xc7)==5)
             rva=int64_t(text->rva)+int64_t(at-text->offset)+8+int32_t(u32(at+4));
+        else if(b[at]==0x0f && (b[at+1]==0x10 || b[at+1]==0x28) && (b[at+2]&0xc7)==5)
+            // MSVC may copy the key with unprefixed RIP-relative MOVUPS/MOVAPS.
+            rva=int64_t(text->rva)+int64_t(at-text->offset)+7+int32_t(u32(at+3));
         else continue;
         for(auto &section:sections) {
             if(section.name!=".data" && section.name!=".rdata") continue;

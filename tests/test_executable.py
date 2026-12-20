@@ -49,6 +49,19 @@ class ExecutableTests(unittest.TestCase):
             result=subprocess.run([str(self.exe),str(path),str(0x680)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn('expected_location_matches=1',result.stdout)
+    def test_godot4_unprefixed_sse_vector_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            for opcode,label in [(b'\x10','movups'),(b'\x28','movaps')]:
+                b=fixture();b[0x600:0x640]=bytes(64)
+                name=b'PackedSourcePCK::try_open_pack\0';b[0x600:0x600+len(name)]=name
+                # MSVC may copy the two 16-byte halves using unprefixed
+                # RIP-relative MOVUPS/MOVAPS from .data or .rdata.
+                b[0x420:0x427]=b'\x0f'+opcode+b'\x05'+struct.pack('<i',0x3000-0x1027)
+                b[0x427:0x42e]=b'\x0f'+opcode+b'\x0d'+struct.pack('<i',0x3010-0x102e)
+                path=Path(d)/f'{label}.exe';path.write_bytes(b)
+                result=subprocess.run([str(self.exe),str(path),str(0x800)],capture_output=True,text=True)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('expected_location_matches=1',result.stdout)
     def test_stripped_function_names_use_encrypted_directory_diagnostic(self):
         with tempfile.TemporaryDirectory() as d:
             b=fixture();b[0x600:0x640]=bytes(64)
