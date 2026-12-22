@@ -94,3 +94,13 @@ class ExecutableTests(unittest.TestCase):
             for b in samples:
                 path.write_bytes(b)
                 self.assertNotEqual(subprocess.run([str(self.exe),str(path)],capture_output=True).returncode,0)
+    def test_embedded_pck_stub_ignores_trailing_pack_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=fixture(); struct.pack_into('<H',b,0x84+2,5)
+            # Add a fifth `pck` section whose raw bytes lie outside the stub.
+            at=0x188+4*40; b[at:at+3]=b'pck'
+            struct.pack_into('<IIII',b,at+8,0x8,0x5000,0x50000000,0x1000)
+            path=Path(d)/'stub.exe'; path.write_bytes(b)
+            result=subprocess.run([str(self.exe),str(path),str(0x800)],capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('expected_location_matches=1',result.stdout)

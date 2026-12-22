@@ -3,6 +3,7 @@
 #if VERSION_MAJOR >= 4
 void hollow_register_offline_steam();
 void hollow_unregister_offline_steam();
+void hollow_register_unavailable_gozen();
 
 #if defined(IOS_ENABLED) && !defined(XR_DISABLED)
 #include "unavailable_xr.h"
@@ -11,6 +12,7 @@ void initialize_player_tools_module(ModuleInitializationLevel level) {
     if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         ClassDB::register_class<PlayerTools>();
         hollow_register_offline_steam();
+        hollow_register_unavailable_gozen();
 #if defined(IOS_ENABLED) && !defined(XR_DISABLED)
         hollow_register_unavailable_xr();
 #endif

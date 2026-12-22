@@ -68,18 +68,19 @@ enum PackageImport {
             if packs.isEmpty && source.pathExtension.lowercased() == "zip" {
                 let executables = files.filter { !$0.directory && $0.name.lowercased().hasSuffix(".exe") && !$0.name.lowercased().contains("console") }
                 let temp = destination.appendingPathExtension("exe")
+                let stub = stubURL(for: destination)
                 defer { try? FileManager.default.removeItem(at: temp) }
                 for candidate in executables.prefix(8) {
                     do {
                         try checkSpace(destination, bytes: candidate.size)
                         try extract(source, entry: candidate, destination: temp, limit: 4 << 30)
-                        let rebased = try embedded(temp, destination: destination)
+                        let rebased = try embedded(temp, destination: destination, stub: stub)
                         try FileManager.default.removeItem(at: temp)
                         let folder = (candidate.name as NSString).deletingLastPathComponent
                         try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination))
                         selected?(candidate.name)
                         return embeddedNote(rebased) + " Companion assets imported."
-                    } catch { try? FileManager.default.removeItem(at: destination); try? FileManager.default.removeItem(at: temp); try? FileManager.default.removeItem(at: GameFiles.staging(for: destination)) }
+                    } catch { try? FileManager.default.removeItem(at: destination); try? FileManager.default.removeItem(at: temp); try? FileManager.default.removeItem(at: stub); try? FileManager.default.removeItem(at: GameFiles.staging(for: destination)) }
                 }
                 throw PackError.invalid("No standalone PCK or supported embedded-PCK EXE found in this ZIP.")
             }
@@ -103,9 +104,12 @@ enum PackageImport {
         default: throw PackError.invalid("Choose a PCK, ZIP, Godot APK, or executable containing an embedded PCK.")
         }
     }
+    static func stubURL(for pack: URL) -> URL { pack.appendingPathExtension("stub") }
     // Called while the archive's coordinated/security-scoped read is active.
     // Native EXEs are inspected only for original export keys, never executed.
     static func inspectPrepared(_ pack: URL, source: URL, note: String?, existingKey: Data? = nil, allowDotnet: Bool = DotnetRuntime.bundled, progress: ((String) -> Void)? = nil) throws -> PreparedGame {
+        let stub = stubURL(for: pack)
+        defer { try? FileManager.default.removeItem(at: stub) }
         progress?("Checking game compatibility…")
         let directory = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
         if let key = existingKey, let info = try? ExecutableImport.inspect(pack, key: key, externalFiles: GameFiles.staging(for: pack), allowDotnet: allowDotnet) {
@@ -113,7 +117,14 @@ enum PackageImport {
         }
         do { return PreparedGame(pack: try PCKInspector.inspect(pack, allowDotnet: allowDotnet, externalAssembly: GameFiles.externalAssembly(in: GameFiles.staging(for: pack))), note: note, key: nil) }
         catch let error as PackError {
-            guard error.recoveryMajor != nil, directory || source.pathExtension.lowercased() == "zip" else { throw error }
+            guard error.recoveryMajor != nil, directory || source.pathExtension.lowercased() == "zip" || FileManager.default.fileExists(atPath: stub.path) else { throw error }
+        }
+        if FileManager.default.fileExists(atPath: stub.path) {
+            progress?("Checking original runtime…")
+            let recovered = try ExecutableImport.recover(executable: stub, pack: pack, externalFiles: GameFiles.staging(for: pack), allowDotnet: allowDotnet)
+            if recovered.1 != nil {
+                return PreparedGame(pack: recovered.0, note: (note.map { $0 + " " } ?? "") + "Original EXE found in ZIP; encrypted directory/scripts validated. Game files are unchanged.", key: recovered.1)
+            }
         }
         let files: [ArchiveEntry]
         if directory {
@@ -131,7 +142,7 @@ enum PackageImport {
             if (file.name as NSString).deletingLastPathComponent.lowercased() == folder { return 1 }
             return 2
         }
-        let candidates = files.filter { !$0.directory && ($0.name as NSString).pathExtension.lowercased() == "exe" && $0.size >= 64 && $0.size <= 128 * 1024 * 1024 }
+        let candidates = files.filter { !$0.directory && ($0.name as NSString).pathExtension.lowercased() == "exe" && $0.size >= 64 && (directory || $0.size <= 128 * 1024 * 1024) }
             .sorted { rank($0) == rank($1) ? $0.name < $1.name : rank($0) < rank($1) }
         guard !candidates.isEmpty else { throw PackError.invalid("This game contains encrypted Godot data but no supported original Windows x64 EXE (up to 128 MB). Import the complete folder or ZIP containing the EXE, PCK and data_ folder from the same download.") }
         let temporary = pack.deletingLastPathComponent().appendingPathComponent("original-\(UUID().uuidString).exe")
@@ -211,7 +222,7 @@ enum PackageImport {
                   "Original embedded PCK extracted from the EXE."
     }
 
-    private static func embedded(_ source: URL, destination: URL) throws -> Bool {
+    private static func embedded(_ source: URL, destination: URL, stub: URL? = nil) throws -> Bool {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
         let length = try input.seekToEnd()
         guard length >= 16 else { throw PackError.invalid("No embedded PCK footer found.") }
@@ -224,11 +235,18 @@ enum PackageImport {
         try input.seek(toOffset: start)
         let header = try input.read(upToCount: 32) ?? Data()
         guard header.count == 32, header.prefix(4) == Data("GDPC".utf8) else { throw PackError.invalid("Embedded PCK header not found.") }
-        try checkSpace(destination, bytes: size)
+        let stubBytes = stub != nil ? min(start, 128 * 1024 * 1024) : 0
+        try checkSpace(destination, bytes: size + stubBytes)
         try input.seek(toOffset: start)
         FileManager.default.createFile(atPath: destination.path, contents: nil)
         let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
         try copy(input, to: output, bytes: size)
+        if let stub = stub, stubBytes >= 64 {
+            try input.seek(toOffset: 0)
+            FileManager.default.createFile(atPath: stub.path, contents: nil)
+            let stubOut = try FileHandle(forWritingTo: stub); defer { try? stubOut.close() }
+            try copy(input, to: stubOut, bytes: stubBytes)
+        }
         func field(_ offset: Int, _ count: Int) -> UInt64 {
             header[offset..<(offset + count)].enumerated().reduce(0) { $0 | UInt64($1.element) << (8 * $1.offset) }
         }

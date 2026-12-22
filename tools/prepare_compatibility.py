@@ -48,7 +48,11 @@ def builtin_extension(engine):
             '\t\t\tif (s.ends_with("/limboai.gdextension")) {\n'
             '\t\t\t\tprint_line("Godot Player: LimboAI supplied by the built-in module; imported library is not loaded.");\n'
             '\t\t\t\tcontinue;\n\t\t\t}\n'
-            '#endif\n\t\t\tLoadStatus err = load_extension(s);')
+            '#endif\n'
+            '\t\t\tif (s == "res://gozen.gdextension" || s.ends_with("/gozen.gdextension")) {\n'
+            '\t\t\t\tprint_line("Godot Player: GoZen native video extension is unavailable; imported library is not loaded.");\n'
+            '\t\t\t\tcontinue;\n\t\t\t}\n'
+            '\t\t\tLoadStatus err = load_extension(s);')
 
 
 def legacy_script_classes(engine):

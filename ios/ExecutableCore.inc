@@ -3,6 +3,37 @@
 #include <cstring>
 #include <set>
 namespace PlayerExecutable {
+bool stub_size(const uint8_t *header, size_t header_size, uint64_t file_size, uint64_t &needed) {
+    needed = 0;
+    constexpr uint64_t kLimit = 128ULL * 1024 * 1024;
+    auto fits = [&](uint64_t at, uint64_t n) { return at <= header_size && n <= header_size - at; };
+    auto u16 = [&](size_t at) { return uint16_t(header[at]) | uint16_t(header[at + 1]) << 8; };
+    auto u32 = [&](size_t at) { return uint32_t(header[at]) | uint32_t(header[at + 1]) << 8 | uint32_t(header[at + 2]) << 16 | uint32_t(header[at + 3]) << 24; };
+    if (file_size < 64) return false;
+    if (file_size <= kLimit) { needed = file_size; return true; }
+    if (!fits(0, 64) || header[0] != 'M' || header[1] != 'Z') return false;
+    uint64_t nt = u32(60);
+    if (!fits(nt, 24) || u32(nt) != 0x4550 || u16(nt + 4) != 0x8664) return false;
+    uint64_t optional = nt + 24, count = u16(nt + 6), optional_size = u16(nt + 20);
+    if (count == 0 || count > 96 || optional_size < 112 || !fits(optional, optional_size + count * 40) || u16(optional) != 0x20b) return false;
+    uint64_t max_end = 0;
+    bool has_text = false, has_pdata = false;
+    for (size_t i = 0; i < count; i++) {
+        size_t at = optional + optional_size + i * 40;
+        char name[9] = {};
+        std::memcpy(name, header + at, 8);
+        uint32_t size = u32(at + 16), offset = u32(at + 20);
+        if (!std::strcmp(name, ".text")) has_text = true;
+        if (!std::strcmp(name, ".pdata")) has_pdata = true;
+        if (!std::strcmp(name, ".text") || !std::strcmp(name, ".rdata") || !std::strcmp(name, ".data") || !std::strcmp(name, ".pdata")) {
+            if (uint64_t(offset) > file_size || uint64_t(size) > file_size - offset) return false;
+            max_end = std::max(max_end, uint64_t(offset) + size);
+        }
+    }
+    if (!has_text || !has_pdata || max_end < 64 || max_end > kLimit) return false;
+    needed = max_end;
+    return true;
+}
 bool candidates(const std::vector<uint8_t> &b, std::vector<std::array<uint8_t, 32>> &keys, std::string &error) {
     keys.clear(); error = "Unsupported executable layout. Select the original Godot 3 or 4 Windows x64 EXE and its PCK together.";
     auto fits = [&](uint64_t at, uint64_t n) { return at <= b.size() && n <= b.size() - at; };
@@ -21,7 +52,8 @@ bool candidates(const std::vector<uint8_t> &b, std::vector<std::array<uint8_t, 3
         size_t at=optional+optional_size+i*40;
         char name[9]={}; std::memcpy(name,b.data()+at,8);
         Section s={name,u32(at+12),u32(at+16),u32(at+20)};
-        if (!fits(s.offset,s.size) || uint64_t(s.rva)+s.size > UINT32_MAX) return false;
+        const bool inspected = !std::strcmp(name, ".text") || !std::strcmp(name, ".rdata") || !std::strcmp(name, ".data") || !std::strcmp(name, ".pdata");
+        if ((inspected && !fits(s.offset, s.size)) || uint64_t(s.rva) + s.size > UINT32_MAX) return false;
         sections.push_back(s);
     }
     auto find = [&](const char *name) -> const Section* { for (auto &s:sections) if(s.name==name) return &s; return nullptr; };

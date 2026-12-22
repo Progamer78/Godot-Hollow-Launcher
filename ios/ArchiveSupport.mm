@@ -15,8 +15,17 @@ static void archive_error(NSError **error, const std::string &message) {
     if(!file) { archive_error(error,"Cannot read original executable."); return nil; }
     if(fseeko(file,0,SEEK_END)!=0) { std::fclose(file); archive_error(error,"Cannot seek executable."); return nil; }
     off_t length=ftello(file); rewind(file);
-    if(length<64 || length>128*1024*1024) { std::fclose(file); archive_error(error,"EXE inspection supports files up to 128 MB."); return nil; }
-    std::vector<uint8_t> bytes(size_t(length),0); bool read=std::fread(bytes.data(),1,bytes.size(),file)==bytes.size(); std::fclose(file);
+    if(length<64) { std::fclose(file); archive_error(error,"Truncated executable."); return nil; }
+    uint64_t needed=uint64_t(length);
+    if(needed>128ULL*1024*1024) {
+        std::vector<uint8_t> header(65536,0);
+        size_t got=std::fread(header.data(),1,header.size(),file);
+        header.resize(got); rewind(file);
+        if(!PlayerExecutable::stub_size(header.data(),header.size(),uint64_t(length),needed)) {
+            std::fclose(file); archive_error(error,"EXE inspection supports code/data sections up to 128 MB."); return nil;
+        }
+    }
+    std::vector<uint8_t> bytes(size_t(needed),0); bool read=std::fread(bytes.data(),1,bytes.size(),file)==bytes.size(); std::fclose(file);
     std::vector<std::array<uint8_t,32>> keys; std::string message;
     if(!read || !PlayerExecutable::candidates(bytes,keys,message)) { archive_error(error,read?message:"Truncated executable."); return nil; }
     NSMutableArray *result=[NSMutableArray arrayWithCapacity:keys.size()];

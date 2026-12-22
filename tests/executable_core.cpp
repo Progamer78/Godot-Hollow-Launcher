@@ -4,9 +4,17 @@
 int main(int argc,char **argv) {
     if(argc<2) return 2;
     std::ifstream file(argv[1],std::ios::binary|std::ios::ate);
-    if(!file || file.tellg()<0 || file.tellg()>128*1024*1024) return 2;
-    std::vector<uint8_t> b(size_t(file.tellg())); file.seekg(0);
+    if(!file || file.tellg()<0) return 2;
+    uint64_t total=uint64_t(file.tellg()), needed=total;
+    if(needed>128ULL*1024*1024) {
+        std::vector<uint8_t> header(65536,0);
+        file.seekg(0); file.read(reinterpret_cast<char*>(header.data()),header.size());
+        header.resize(size_t(file.gcount()));
+        if(!PlayerExecutable::stub_size(header.data(),header.size(),total,needed)) { std::cout<<"unsupported\n"; return 1; }
+    }
+    std::vector<uint8_t> b(static_cast<size_t>(needed), 0); file.seekg(0);
     file.read(reinterpret_cast<char*>(b.data()),b.size());
+    if(uint64_t(file.gcount())!=needed) return 2;
     std::vector<std::array<uint8_t,32>> keys; std::string error;
     if(!PlayerExecutable::candidates(b,keys,error)) { std::cout<<"unsupported\n"; return 1; }
     bool match=false;

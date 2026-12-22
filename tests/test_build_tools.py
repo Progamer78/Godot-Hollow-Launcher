@@ -192,6 +192,7 @@ class BuildToolsTests(unittest.TestCase):
             self.assertEqual((root / "notice.txt").read_text(), notice)
             self.assertIn("MODULE_LIMBOAI_ENABLED", (root / "engine" / names[2]).read_text())
             self.assertIn("imported library is not loaded", (root / "engine" / names[2]).read_text())
+            self.assertIn("/gozen.gdextension", (root / "engine" / names[2]).read_text())
             self.assertIn('c.get("is_abstract", false), c.get("is_tool", false)', (root / "engine" / names[3]).read_text())
             parser = (root / "engine" / names[5]).read_text()
             self.assertIn('std::getenv("HOLLOW_LEGACY_GDSCRIPT")', parser)
