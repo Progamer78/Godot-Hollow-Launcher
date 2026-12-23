@@ -802,10 +802,25 @@ do {
     let recovered = GameLibrary(storageRoot: location, savesRoot: library.saves)
     require(!recovered.readOnly && FileManager.default.fileExists(atPath: recovered.packURL(game).path), "Interrupted uncommitted offload restores the original game data")
     try FileManager.default.createSymbolicLink(at: library.saveURL(game).appendingPathComponent("linked-progress"), withDestinationURL: library.gameFilesURL(game))
+    try library.prepare(library.games[0])
+    let launchSnapshots = try library.vault.snapshots(game.id)
+    require(launchSnapshots.contains { $0.label == "Automatic: before launch" && $0.omittedLinks == ["linked-progress"] }, "Launch backup records skipped links")
+    try FileManager.default.removeItem(at: library.saveURL(game).appendingPathComponent("linked-progress"))
+    let backupRoot = library.vault.root.appendingPathComponent(game.id.uuidString)
+    let savedBackups = location.appendingPathComponent("saved-backups-\(UUID().uuidString)")
+    try FileManager.default.moveItem(at: backupRoot, to: savedBackups)
+    defer {
+        if FileManager.default.fileExists(atPath: savedBackups.path) {
+            try? FileManager.default.removeItem(at: backupRoot)
+            try? FileManager.default.moveItem(at: savedBackups, to: backupRoot)
+        }
+    }
+    try Data("blocked".utf8).write(to: backupRoot)
     do { try library.prepare(library.games[0]); fatalError("Backup failure not surfaced before launch") }
     catch { require(error is LaunchPreparationError, "Only optional backup failure offers the launch-without-backup path") }
     try library.prepare(library.games[0], backupBeforeLaunch: false)
-    try FileManager.default.removeItem(at: library.saveURL(game).appendingPathComponent("linked-progress"))
+    try FileManager.default.removeItem(at: backupRoot)
+    try FileManager.default.moveItem(at: savedBackups, to: backupRoot)
     library.importPack(URL(fileURLWithPath: "build/proof/counter.pck"), replacing: library.games[0])
     deadline = Date().addingTimeInterval(10)
     while library.importing && Date() < deadline { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
