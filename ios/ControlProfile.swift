@@ -60,13 +60,84 @@ struct JoystickControl: Codable, Equatable, Identifiable {
     }
 }
 
+struct GameScreenFit: Codable, Equatable {
+    enum Edges: String, Codable, CaseIterable {
+        case automatic, safeArea, fullScreen
+        var title: String {
+            switch self {
+            case .automatic: return "Automatic"
+            case .safeArea: return "Keep Inside Safe Area"
+            case .fullScreen: return "Use All Screen Edges"
+            }
+        }
+    }
+    enum Aspect: String, Codable, CaseIterable {
+        case automatic, game, screen, wide, landscape, standard, classic, square, portrait
+        var title: String {
+            switch self {
+            case .automatic: return "Automatic"
+            case .game: return "Game’s Aspect Ratio"
+            case .screen: return "Fill Available Space"
+            case .wide: return "21:9"
+            case .landscape: return "16:9"
+            case .standard: return "16:10"
+            case .classic: return "4:3"
+            case .square: return "1:1"
+            case .portrait: return "9:16"
+            }
+        }
+        func ratio(gameAspect: Double, portrait: Bool) -> Double? {
+            let native = gameAspect.isFinite && gameAspect > 0 ? gameAspect : 16.0 / 9.0
+            switch self {
+            case .automatic: return portrait ? native : nil
+            case .game: return native
+            case .screen: return nil
+            case .wide: return 21.0 / 9.0
+            case .landscape: return 16.0 / 9.0
+            case .standard: return 16.0 / 10.0
+            case .classic: return 4.0 / 3.0
+            case .square: return 1
+            case .portrait: return 9.0 / 16.0
+            }
+        }
+    }
+    var edges: Edges = .automatic
+    var aspect: Aspect = .automatic
+    var scale = 1.0
+    var margin = 0.0
+
+    mutating func constrain() {
+        scale = scale.isFinite ? min(1, max(0.6, scale)) : 1
+        margin = margin.isFinite ? min(48, max(0, margin)) : 0
+    }
+}
+
 enum GameViewport {
+    static func layout(in bounds: CGRect, safeArea: CGRect, gameAspect: Double, settings: GameScreenFit) -> CGRect {
+        guard bounds.width > 0, bounds.height > 0, bounds.width.isFinite, bounds.height.isFinite else { return .zero }
+        var fit = settings
+        fit.constrain()
+        let portrait = bounds.height > bounds.width
+        let safe = bounds.intersection(safeArea)
+        let useSafeArea = fit.edges == .safeArea || (fit.edges == .automatic && (portrait || fit.margin > 0))
+        let area = useSafeArea && !safe.isEmpty && !safe.isNull ? safe : bounds
+        let margin = min(CGFloat(fit.margin), max(0, (min(area.width, area.height) - 1) / 2))
+        let padded = area.insetBy(dx: margin, dy: margin)
+        var width = padded.width
+        var height = padded.height
+        if let ratio = fit.aspect.ratio(gameAspect: gameAspect, portrait: portrait) {
+            width = min(width, height * CGFloat(ratio))
+            height = min(height, padded.width / CGFloat(ratio))
+        }
+        width *= CGFloat(fit.scale)
+        height *= CGFloat(fit.scale)
+        return CGRect(x: padded.midX - width / 2, y: padded.midY - height / 2, width: width, height: height)
+    }
+
     static func frame(width: Double, height: Double, aspect: Double) -> (x: Double, y: Double, width: Double, height: Double) {
-        guard width > 0, height > 0, width.isFinite, height.isFinite else { return (0, 0, 0, 0) }
-        guard height > width else { return (0, 0, width, height) }
-        let ratio = aspect.isFinite && aspect > 0 ? aspect : 16.0 / 9.0
-        let w = min(width, height * ratio), h = min(height, width / ratio)
-        return ((width - w) / 2, (height - h) / 2, w, h)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let result = layout(in: bounds, safeArea: bounds, gameAspect: aspect, settings: GameScreenFit())
+        return (Double(result.minX), Double(result.minY), Double(result.width), Double(result.height))
     }
 }
 

@@ -29,6 +29,7 @@ struct Game: Codable, Identifiable {
     var frameLimit: Int?
     var savedCheats: [SavedCheat]?
     var displayInset: Double?
+    var screenFit: GameScreenFit?
     var separateOrientationControls: Bool?
     var controlLayouts: [String: ControlProfile]?
     var audioPercent: Double?
@@ -49,6 +50,12 @@ struct Game: Codable, Identifiable {
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Untitled game" : trimmed
+    }
+
+    var displayFit: GameScreenFit {
+        var fit = screenFit ?? GameScreenFit(margin: displayInset ?? 0)
+        fit.constrain()
+        return fit
     }
     var displayOrientation: String {
         let value = orientation ?? "automatic"
@@ -208,6 +215,22 @@ final class GameLibrary: ObservableObject {
     func update(_ game: Game) {
         do { try persist(games.map { $0.id == game.id ? game : $0 }) }
         catch { self.error = error.localizedDescription }
+    }
+
+    @discardableResult
+    func saveScreenFit(_ fit: GameScreenFit, for id: UUID) -> Bool {
+        guard var game = games.first(where: { $0.id == id }) else { return false }
+        var checked = fit
+        checked.constrain()
+        game.screenFit = checked
+        game.displayInset = checked.margin
+        do {
+            try persist(games.map { $0.id == id ? game : $0 })
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     @discardableResult

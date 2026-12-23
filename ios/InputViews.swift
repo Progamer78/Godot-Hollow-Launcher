@@ -147,10 +147,12 @@ struct MouseSurface: UIViewRepresentable {
     let mode: String
     let sensitivity: Double
     var gestures=TouchGestures()
+    var acceptsTouch = true
     func makeUIView(context: Context) -> MouseTouchView { MouseTouchView() }
     func updateUIView(_ view: MouseTouchView, context: Context) {
-        if view.mode != mode { view.cancelTouch() }
+        if view.mode != mode || view.isUserInteractionEnabled != acceptsTouch { view.cancelTouch() }
         view.mode = mode
+        view.isUserInteractionEnabled = acceptsTouch
         view.sensitivity = CGFloat(sensitivity)
         view.configureGestures(gestures)
     }
@@ -167,7 +169,13 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
     var mode = "trackpad"
     var sensitivity: CGFloat = 1
     private var last = CGPoint.zero
-    private var distance: CGFloat = 0
+    private var touchOrigin = CGPoint.zero
+    private var directTravel: CGFloat = 0
+    private var tapSuppressed = false
+    private let tapSlop: CGFloat = 16
+    private var clickTimer: Timer?
+    private var clickIsDown = false
+    private var queuedClicks = 0
     private var heldButton: Int?
     private var cameraTouch = false
     private var tracking = false
@@ -211,7 +219,14 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         two.require(toFail:three)
         let pan=UIPanGestureRecognizer(target:self,action:#selector(scrollGesture(_:))); pan.minimumNumberOfTouches=2; pan.maximumNumberOfTouches=2
         gestureRecognizersOwned=[two,three,doubleTwo,pan]
-        for recognizer in gestureRecognizersOwned { recognizer.delegate = self; recognizer.isEnabled=false; addGestureRecognizer(recognizer) }
+        for recognizer in gestureRecognizersOwned {
+            recognizer.delegate = self
+            // A one-finger tap can end while a multi-finger recognizer is
+            // still waiting for more fingers or a second tap.
+            recognizer.delaysTouchesEnded = false
+            recognizer.isEnabled = false
+            addGestureRecognizer(recognizer)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(cancelTouch), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(cancelTouch), name: Notification.Name("GodotPlayerReleaseInputs"), object: nil)
     }
@@ -255,7 +270,7 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         let x = gestureProfile.edgeScroll == "left" ? width / 2 : bounds.width - width / 2
         edgeIndicator.frame = CGRect(x: x - 2, y: bounds.height * 0.3, width: 4, height: bounds.height * 0.4)
     }
-    deinit { displayLink?.invalidate(); NotificationCenter.default.removeObserver(self) }
+    deinit { clickTimer?.invalidate(); displayLink?.invalidate(); NotificationCenter.default.removeObserver(self) }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stop() }
@@ -269,12 +284,58 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
     }
     func stop() { cancelTouch(); displayLink?.invalidate(); displayLink = nil }
     @objc func cancelTouch() {
+        cancelTrackpadClicks()
+        clearTouchTracking()
+    }
+    private func clearTouchTracking() {
         if let button = heldButton { GameInput.mouseButton(button, pressed: false) }
         heldButton = nil
         dragActive = false
         tracking = false
         primaryTouch = nil; secondTouch = nil
         edgeTouch = nil; cameraTouch = false
+    }
+    private func checkTapMotion(_ point: CGPoint) {
+        if hypot(point.x - touchOrigin.x, point.y - touchOrigin.y) > tapSlop {
+            if !tapSuppressed { cancelTrackpadClicks() }
+            tapSuppressed = true
+        }
+    }
+    private func clickAfter(_ interval: TimeInterval, _ action: @escaping (MouseTouchView) -> Void) {
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.clickTimer = nil
+            action(self)
+        }
+        clickTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    private func trackpadClick() {
+        if clickTimer != nil {
+            queuedClicks = min(4, queuedClicks + 1)
+            return
+        }
+        clickIsDown = true
+        GameInput.mouseButton(1, pressed: true)
+        clickAfter(0.05) { view in
+            view.clickIsDown = false
+            GameInput.mouseButton(1, pressed: false)
+            if view.queuedClicks > 0 {
+                view.clickAfter(0.035) { view in
+                    view.queuedClicks -= 1
+                    view.trackpadClick()
+                }
+            }
+        }
+    }
+    private func cancelTrackpadClicks() {
+        clickTimer?.invalidate()
+        clickTimer = nil
+        queuedClicks = 0
+        if clickIsDown {
+            clickIsDown = false
+            GameInput.mouseButton(1, pressed: false)
+        }
     }
     @objc private func refreshCursor(_ link: CADisplayLink) {
         updateCursor()
@@ -309,18 +370,21 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
                 secondDistance = 0; secondStarted = touch.timestamp; dragOrigin = secondOrigin
                 // Ending the pointer finger after a secondary click must not
                 // also produce the ordinary one-finger tap click.
-                distance = max(8, distance)
+                tapSuppressed = true
             }
             return
         }
         guard activeTouches(event, fallback:touches) == 1 else { cancelTouch(); return }
         guard let touch = touches.first else { return }
         last = touch.location(in: self)
-        distance = 0
+        touchOrigin = last
+        directTravel = 0
+        tapSuppressed = false
         tracking = true
         primaryTouch = touch
         cameraTouch = inCameraArea(last)
         if cameraTouch {
+            cancelTrackpadClicks()
             heldButton = gestureProfile.cameraMouseButton
             if let button = heldButton { GameInput.mouseButton(button, pressed: true) }
             return
@@ -346,6 +410,7 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
                 let point = second.location(in: self)
                 let delta = CGPoint(x: point.x - dragOrigin.x, y: point.y - dragOrigin.y)
                 if !dragActive && hypot(point.x - secondOrigin.x, point.y - secondOrigin.y) >= 6 {
+                    cancelTrackpadClicks()
                     dragActive = true; heldButton = gestureProfile.dragMouseButton
                     GameInput.mouseButton(gestureProfile.dragMouseButton, pressed: true)
                 }
@@ -358,7 +423,8 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         guard tracking, let touch = primaryTouch, touches.contains(touch) else { return }
         let point = touch.location(in: self)
         let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
-        distance += hypot(delta.x, delta.y)
+        if mode == "trackpad" { checkTapMotion(point) }
+        else { directTravel += hypot(delta.x, delta.y) }
         if mode == "direct" && !PlayerRuntime.mouseCaptured() { GameInput.moveMouse(point, from: self, relative: false) }
         else {
             let vertical = cameraTouch ? CGFloat(gestureProfile.cameraVerticalMultiplier) : 1
@@ -371,13 +437,14 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         if dragEnabled, let second = secondTouch, touches.contains(second) {
             if let button = heldButton { GameInput.mouseButton(button, pressed: false) }
             heldButton = nil; dragActive = false; secondTouch = nil
-            distance = max(8, distance)
+            tapSuppressed = true
         }
         if secondFingerEnabled, let second = secondTouch, touches.contains(second) {
             let final = second.location(in: self)
             secondDistance = max(secondDistance, hypot(final.x - secondOrigin.x, final.y - secondOrigin.y))
             if tracking, let primary = primaryTouch, primary.phase != .ended, primary.phase != .cancelled,
                secondDistance <= 12, second.timestamp - secondStarted <= 0.5, let button = gestureProfile.secondFingerButton {
+                cancelTrackpadClicks()
                 GameInput.mouseButton(button, pressed: true)
                 GameInput.mouseButton(button, pressed: false)
             }
@@ -385,11 +452,17 @@ final class MouseTouchView: UIView, UIGestureRecognizerDelegate {
         }
         guard let primary = primaryTouch, touches.contains(primary) else { return }
         guard tracking else { return }
-        if !cameraTouch && heldButton == nil && distance < 8 {
-            GameInput.mouseButton(1, pressed: true)
-            GameInput.mouseButton(1, pressed: false)
+        if !cameraTouch && heldButton == nil {
+            if mode == "trackpad" {
+                checkTapMotion(primary.location(in: self))
+                if !tapSuppressed { trackpadClick() }
+            } else if directTravel < 8 {
+                // Preserve Direct Touch's fallback when the game captures the mouse.
+                GameInput.mouseButton(1, pressed: true)
+                GameInput.mouseButton(1, pressed: false)
+            }
         }
-        cancelTouch()
+        clearTouchTracking()
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let edge = edgeTouch, touches.contains(edge) { edgeTouch = nil; wheel.reset() }

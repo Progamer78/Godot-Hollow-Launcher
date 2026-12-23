@@ -38,6 +38,7 @@ struct PlayerRoot: View {
     @State private var quickSetupGame: Game?
     @State private var coverPhotoGame: Game?
     @State private var coverFileGame: Game?
+    @State private var screenFitGame: Game?
     @State private var pickingCoverFile = false
     @State private var backupRetryGame: Game?
     @State private var backupRetryMessage = ""
@@ -75,6 +76,11 @@ struct PlayerRoot: View {
         }
         .sheet(isPresented: $showingHelp) { HollowHelp() }
         .sheet(item: $quickSetupGame) { game in QuickGameSetup(game: game) }
+        .sheet(item: $screenFitGame) { game in
+            ScreenFitEditor(initial: game.displayFit, aspect: 16.0 / 9.0, portrait: game.displayOrientation == "portrait") {
+                library.saveScreenFit($0, for: game.id)
+            }
+        }
         .sheet(item: $reviewingSync) { game in SaveSyncPanel(game: game, vault: library.vault) }
         .confirmationDialog("Save sync needs attention", isPresented: $showingSyncRetry, titleVisibility: .visible) {
             Button("Review Save Sync") { reviewingSync = syncRetry; syncRetry = nil }
@@ -478,8 +484,11 @@ struct PlayerRoot: View {
                 Picker("Frame cap", selection: Binding(get: { game.frameLimit ?? 0 }, set: { value in var copy = game; copy.frameLimit = value; library.update(copy) })) {
                     Text("Game default").tag(0); Text("Battery - 30 FPS").tag(30); Text("Balanced - 60 FPS").tag(60); Text("120 FPS").tag(120)
                 }
-                Slider(value: Binding(get: { game.displayInset ?? 0 }, set: { value in var copy = game; copy.displayInset = value; library.update(copy) }), in: 0...48, step: 2).accessibilityLabel("Game margin")
-                Text("Game margin: \(Int(game.displayInset ?? 0)) points; restart the game to apply.").font(.caption)
+            }
+            Section(header: Text("Display")) {
+                Button { screenFitGame = game } label: {
+                    Label("Screen Fit", systemImage: "rectangle.inset.filled")
+                }.disabled(busy || library.readOnly)
                 Picker("Orientation", selection: Binding(get: {
                     (library.games.first { $0.id == game.id } ?? game).displayOrientation
                 }, set: { value in
@@ -491,7 +500,7 @@ struct PlayerRoot: View {
                     Text("Portrait · Fit").tag("portrait")
                     Text("Landscape").tag("landscape")
                 }
-                Text("Portrait fits the complete game without cropping. Controls can use the space around the game.").font(.caption)
+                Text("Change safe area, game size, or aspect ratio in Screen Fit. You can also open it from the in-game ⋯ menu.").font(.caption)
             }
             Section(header: Text("During Play")) {
                 Slider(value: gameOption(game, \.audioPercent, default: 100), in: 0...100, step: 5).accessibilityLabel("Game volume")

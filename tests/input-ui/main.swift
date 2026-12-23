@@ -212,6 +212,55 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         check(PlayerRuntime.mouseEvents.isEmpty, "No-button camera look does not generate a tap click")
         mouse.configureGestures(TouchGestures())
         record("PLAYER_INPUT_UI_CHECK: one-finger camera and independent edge scrolling PASS")
+        var trackpad = TouchGestures(); trackpad.enabled = true
+        mouse.configureGestures(trackpad)
+        check(mouse.gestureRecognizers?.allSatisfy { !$0.delaysTouchesEnded } == true,
+              "A multi-touch recognizer must not hold up the Trackpad touch end")
+        func trackpadTap(_ positions: [CGPoint]) {
+            let finger = SmokeTouch()
+            finger.point = positions[0]
+            mouse.touchesBegan([finger], with: nil)
+            for point in positions.dropFirst().dropLast() {
+                finger.state = .moved; finger.point = point
+                mouse.touchesMoved([finger], with: nil)
+            }
+            finger.state = .ended; finger.point = positions.last!
+            mouse.touchesEnded([finger], with: nil)
+        }
+        let origin = CGPoint(x: 28, y: 28)
+        let jitter = CGPoint(x: 36, y: 28)
+        PlayerRuntime.mouseEvents = []
+        trackpadTap([origin, jitter, origin, jitter, origin])
+        check(PlayerRuntime.mouseEvents.count == 1 && PlayerRuntime.mouseEvents[0].1,
+              "A short Trackpad tap with back-and-forth jitter presses immediately on lift")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+        check(PlayerRuntime.mouseEvents.count == 2 && !PlayerRuntime.mouseEvents[1].1,
+              "The Trackpad click releases after its timed press")
+        PlayerRuntime.mouseEvents = []
+        trackpadTap([origin, CGPoint(x: 50, y: 28), origin, origin])
+        trackpadTap([origin, CGPoint(x: 48, y: 28)])
+        check(PlayerRuntime.mouseEvents.isEmpty, "Trackpad swipes, including movement at lift and return trips, do not click")
+        trackpadTap([origin, origin]); trackpadTap([origin, origin])
+        check(PlayerRuntime.mouseEvents.map { $0.1 } == [true], "Overlapping Trackpad taps queue separate click edges")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+        check(PlayerRuntime.mouseEvents.map { $0.1 } == [true, false, true, false], "Two Trackpad taps yield two distinct presses")
+        PlayerRuntime.mouseEvents = []
+        trackpadTap([origin, origin]); trackpadTap([origin, origin])
+        NotificationCenter.default.post(name: UIApplication.willResignActiveNotification, object: nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.16))
+        check(PlayerRuntime.mouseEvents.map { $0.1 } == [true, false] && GameInput.mouseButtons.isEmpty,
+              "A focus loss releases the current click and drops queued clicks")
+        PlayerRuntime.mouseEvents = []
+        mouse.mode = "direct"
+        mouse.configureGestures(TouchGestures())
+        let direct = SmokeTouch(); direct.point = origin
+        mouse.touchesBegan([direct], with: nil)
+        check(PlayerRuntime.mouseEvents.map { $0.1 } == [true], "Direct Touch still presses as soon as a finger lands")
+        direct.state = .ended; mouse.touchesEnded([direct], with: nil)
+        check(PlayerRuntime.mouseEvents.map { $0.1 } == [true, false], "Direct Touch still releases on lift")
+        mouse.mode = "trackpad"
+        mouse.configureGestures(TouchGestures())
+        record("PLAYER_INPUT_UI_CHECK: Trackpad tap timing, cancellation and Direct Touch PASS")
         ToolsBridge.speed = 1.5
         let fast = HoldSpeedInput.fast.rawValue, slow = HoldSpeedInput.slow.rawValue
         GameInput.key(fast, pressed: true); GameInput.key(fast, pressed: true)

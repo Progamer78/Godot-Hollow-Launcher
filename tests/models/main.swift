@@ -119,6 +119,27 @@ let tall = GameViewport.frame(width: 390, height: 780, aspect: 0.25)
 require(tall.height == 780 && tall.width == 195 && tall.x > 0, "Tall games fit inside portrait width and height")
 let landscape = GameViewport.frame(width: 780, height: 390, aspect: 16.0 / 9)
 require(landscape.width == 780 && landscape.height == 390, "Landscape rendering bounds remain full size")
+let displayBounds = CGRect(x: 0, y: 0, width: 844, height: 390)
+let hardwareSafe = CGRect(x: 47, y: 0, width: 750, height: 369)
+let protected = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 16.0 / 9,
+                                    settings: GameScreenFit(edges: .safeArea))
+require(protected == hardwareSafe, "Landscape safe area keeps the game inside the asymmetric hardware insets")
+let customFit = GameScreenFit(edges: .safeArea, aspect: .classic, scale: 0.8, margin: 10)
+let customFrame = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 16.0 / 9, settings: customFit)
+require(hardwareSafe.contains(customFrame) &&
+        abs(customFrame.width / customFrame.height - 4.0 / 3) < 0.001 &&
+        abs(customFrame.height - 349 * 0.8) < 0.001 &&
+        customFrame.midX == hardwareSafe.midX && customFrame.midY == hardwareSafe.midY,
+        "Safe area, aspect ratio, margin and screen size combine without cropping or changing the center")
+let fullFrame = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 4.0 / 3,
+                                    settings: GameScreenFit(edges: .fullScreen))
+require(fullFrame == displayBounds, "Full screen remains an explicit opt-out of hardware insets")
+let screenFitData = try JSONEncoder().encode(customFit)
+let restoredScreenFit = try JSONDecoder().decode(GameScreenFit.self, from: screenFitData)
+require(restoredScreenFit == customFit, "The independent screen fit choices persist in a game profile")
+var olderDisplay = decoded
+olderDisplay.displayInset = 12
+require(olderDisplay.displayFit == GameScreenFit(margin: 12), "Existing per-game margins migrate without changing the default display treatment")
 let toolWire = Data("{\"object\":\"18446744073709551615\",\"path\":[{\"kind\":\"property\",\"name\":\"money\"}],\"label\":\"/root/Game.money\",\"type\":\"int\",\"value\":\"9223372036854775807\"}".utf8)
 let stat = try JSONDecoder().decode(ToolStat.self, from: toolWire)
 require(stat.object == "18446744073709551615" && stat.value == "9223372036854775807", "Game tools must preserve 64-bit identifiers and integer text")

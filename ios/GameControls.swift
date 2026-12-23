@@ -7,35 +7,53 @@ private struct EngineView: UIViewControllerRepresentable {
     let controller: UIViewController
     let ratio: Double
     let orientation: String
-    let inset: Double
-    func makeUIViewController(context: Context) -> UIViewController {
-        PlayerGameContainer(engine: controller, ratio: ratio, orientation: orientation, inset: inset)
+    let fit: GameScreenFit
+    func makeUIViewController(context: Context) -> PlayerGameContainer {
+        PlayerGameContainer(engine: controller, ratio: ratio, orientation: orientation, fit: fit)
     }
-    func updateUIViewController(_ controller: UIViewController, context: Context) {}
+    func updateUIViewController(_ controller: PlayerGameContainer, context: Context) {
+        controller.updateFit(fit)
+    }
 }
 
 private final class PlayerGameContainer: UIViewController {
     let engine: UIViewController
     let ratio: Double
     let orientation: String
-    let inset: Double
-    init(engine: UIViewController, ratio: Double, orientation: String, inset: Double) {
-        self.engine = engine; self.ratio = ratio; self.orientation = orientation; self.inset = inset.isFinite ? min(48, max(0, inset)) : 0
+    private var fit: GameScreenFit
+    init(engine: UIViewController, ratio: Double, orientation: String, fit: GameScreenFit) {
+        self.engine = engine; self.ratio = ratio; self.orientation = orientation; self.fit = fit
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        view.clipsToBounds = true
         addChild(engine); view.addSubview(engine.view); engine.didMove(toParent: self)
+    }
+    func updateFit(_ fit: GameScreenFit) {
+        guard self.fit != fit else { return }
+        self.fit = fit
+        viewIfLoaded?.setNeedsLayout()
+    }
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let bounds = view.bounds
-        let area = (bounds.height > bounds.width || inset > 0 ? view.safeAreaLayoutGuide.layoutFrame : bounds).insetBy(dx: CGFloat(inset), dy: CGFloat(inset))
-        let fitted = GameViewport.frame(width: Double(area.width), height: Double(area.height), aspect: ratio)
-        engine.view.frame = CGRect(x: area.minX + CGFloat(fitted.x), y: area.minY + CGFloat(fitted.y),
-                                   width: CGFloat(fitted.width), height: CGFloat(fitted.height))
+        var safeArea = view.safeAreaLayoutGuide.layoutFrame
+        // SwiftUI extends this host under the display edges. Use the window's
+        // hardware insets as well if the host reports a larger safe rectangle.
+        if let window = view.window {
+            let windowSafe = view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window)
+            let intersection = safeArea.intersection(windowSafe)
+            if !intersection.isEmpty { safeArea = intersection }
+            else if !windowSafe.isEmpty { safeArea = windowSafe }
+        }
+        let frame = GameViewport.layout(in: view.bounds, safeArea: safeArea, gameAspect: ratio, settings: fit)
+        if !frame.isEmpty, engine.view.frame != frame { engine.view.frame = frame }
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -72,6 +90,8 @@ struct GameScreen: View {
     @State private var editingStickID: UUID?
     @State private var showingController = false
     @State private var showingGestures = false
+    @State private var showingScreenFit = false
+    @State private var screenFit: GameScreenFit
     @StateObject private var toolsState = GameToolsState()
     @StateObject private var controllerInput = ControllerInput()
     @State private var showingTools = false
@@ -126,10 +146,11 @@ struct GameScreen: View {
         _showButtons = State(initialValue: session.game.showControls)
         _needsInitialLayout = State(initialValue: session.game.controlProfile == nil)
         _warmingShaders = State(initialValue: session.shaderWarmup)
+        _screenFit = State(initialValue: session.game.displayFit)
     }
 
     private var mouseActive: Bool {
-        launchReady && phase == .active && !gamePaused && (profile.mouseEnabled || profile.controller?.mouseEnabled == true) && !editing && !showingKeyboard && !showingTools && !showingController && !showingGestures
+        launchReady && phase == .active && !gamePaused && (profile.mouseEnabled || profile.controller?.mouseEnabled == true) && !editing && !showingKeyboard && !showingTools && !showingController && !showingGestures && !showingScreenFit
     }
     private var currentGame: Game { library.games.first { $0.id == session.id } ?? session.game }
     private var portraitControls: Bool { controlArea.height > controlArea.width }
@@ -147,7 +168,7 @@ struct GameScreen: View {
     private func syncMouseMode() { controllerInput.stop(); PlayerRuntime.setMouseEnabled(mouseActive) }
 
     private var controllerActive: Bool {
-        launchReady && phase == .active && !editing && !showingTools && !showingKeyboard && !showingController && !showingGestures
+        launchReady && phase == .active && !editing && !showingTools && !showingKeyboard && !showingController && !showingGestures && !showingScreenFit
     }
 
     private func configureController() {
@@ -157,11 +178,12 @@ struct GameScreen: View {
 
     private var gameSurface: some View {
         ZStack {
-            EngineView(controller: session.controller, ratio: session.aspectRatio, orientation: session.game.displayOrientation, inset: session.game.displayInset ?? 0)
+            EngineView(controller: session.controller, ratio: session.aspectRatio, orientation: session.game.displayOrientation, fit: screenFit)
                 .ignoresSafeArea()
-                .allowsHitTesting(!editing && !gamePaused && !(mouseActive && profile.mouseEnabled))
+                .allowsHitTesting(!editing && !gamePaused && !showingScreenFit && !(mouseActive && profile.mouseEnabled))
             if mouseActive {
-                MouseSurface(mode: profile.mouseMode, sensitivity: profile.mouseSensitivity, gestures: profile.gestures ?? TouchGestures()).ignoresSafeArea().allowsHitTesting(profile.mouseEnabled)
+                MouseSurface(mode: profile.mouseMode, sensitivity: profile.mouseSensitivity, gestures: profile.gestures ?? TouchGestures(), acceptsTouch: profile.mouseEnabled)
+                    .ignoresSafeArea().allowsHitTesting(profile.mouseEnabled)
             }
             if editing { Color.black.opacity(0.18).ignoresSafeArea() }
             GeometryReader { area in
@@ -227,9 +249,10 @@ struct GameScreen: View {
         .onChange(of: showingTools) { _ in syncMouseMode() }
         .onChange(of: editing) { _ in syncMouseMode() }
         .onChange(of: showingGestures) { _ in syncMouseMode() }
+        .onChange(of: showingScreenFit) { _ in syncMouseMode() }
         .onChange(of: menuOpen) { _ in configureController() }
         .onChange(of: gamePaused) { _ in PlayerRuntime.setMouseEnabled(mouseActive); configureController() }
-        .simultaneousGesture(TapGesture().onEnded { controllerHidden = false })
+        .simultaneousGesture(TapGesture().onEnded { controllerHidden = false }, including: controllerHidden ? .all : .none)
         .onReceive(controllerInput.activity) { if showButtons { controllerHidden = true } }
         .onReceive(controllerInput.shortcuts, perform: handleControllerShortcut)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -247,6 +270,13 @@ struct GameScreen: View {
 
     var body: some View {
         connectedSurface
+        .sheet(isPresented: $showingScreenFit) {
+            ScreenFitEditor(initial: screenFit, aspect: session.aspectRatio, portrait: portraitControls) { fit in
+                guard library.saveScreenFit(fit, for: session.id) else { return false }
+                screenFit = fit
+                return true
+            }
+        }
         .sheet(isPresented:$showingGestures) {
             GestureEditor(value:profile.gestures ?? TouchGestures(),onSave:{ value in
                 profile.gestures=value
@@ -268,7 +298,7 @@ struct GameScreen: View {
             configureController()
             if launchReady {
                 _ = ToolsBridge.send(["action": "tick"])
-                if !showingTools && !editing && !showingKeyboard && !showingController && !showingGestures {
+                if !showingTools && !editing && !showingKeyboard && !showingController && !showingGestures && !showingScreenFit {
                     let changed = toolsState.sampleWatches { stat in
                         guard let target = ToolsBridge.target(stat) else { return nil }
                         return ToolsBridge.send(["action": "read", "target": target]).rows?.first
@@ -460,6 +490,14 @@ struct GameScreen: View {
                     Button("Keyboard") { GameInput.release(); PlayerRuntime.setMouseEnabled(false); menuOpen = false; showingKeyboard = true }.disabled(!launchReady)
                     Button("Controller Bindings") { controllerInput.stop(); GameInput.release(); PlayerRuntime.configureController(true); menuOpen=false; showingController=true }
                     Button("Touch Gestures") { controllerInput.stop(); GameInput.release(); menuOpen=false; showingGestures=true }
+                    Button {
+                        controllerInput.stop()
+                        GameInput.release()
+                        menuOpen = false
+                        showingScreenFit = true
+                    } label: {
+                        Label("Screen Fit", systemImage: "rectangle.inset.filled")
+                    }.disabled(!launchReady)
                 }
                 Group {
                     Button(debuggingInput ? "Hide Input Monitor" : "Show Input Monitor") { debuggingInput.toggle(); menuOpen = false }
@@ -843,6 +881,122 @@ struct GameScreen: View {
     private func resetButtons() {
         profile.buttons = ControlProfile.legacy(directions: session.game.directionKeys, extras: session.game.extraKeys,
                                                areaWidth: Double(max(1, controlArea.width)), areaHeight: Double(max(1, controlArea.height))).buttons
+    }
+}
+
+struct ScreenFitEditor: View {
+    let aspect: Double
+    let portrait: Bool
+    let apply: (GameScreenFit) -> Bool
+    @State private var draft: GameScreenFit
+    @State private var saveFailed = false
+    @Environment(\.dismiss) private var dismiss
+
+    init(initial: GameScreenFit, aspect: Double, portrait: Bool, apply: @escaping (GameScreenFit) -> Bool) {
+        _draft = State(initialValue: initial)
+        self.aspect = aspect
+        self.portrait = portrait
+        self.apply = apply
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    FitPreview(settings: draft, aspect: aspect, portrait: portrait)
+                        .frame(height: 130)
+                        .listRowBackground(Color.clear)
+                }
+                Section {
+                    Picker("Screen edges", selection: $draft.edges) {
+                        ForEach(GameScreenFit.Edges.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Picker("Aspect ratio", selection: $draft.aspect) {
+                        ForEach(GameScreenFit.Aspect.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                } footer: {
+                    Text("Keep Inside Safe Area moves the game clear of the notch and rounded corners. Game’s Aspect Ratio fits the game’s own proportions.")
+                }
+                Section {
+                    LabeledSlider(title: "Game size", valueLabel: "\(Int((draft.scale * 100).rounded()))%",
+                                  value: $draft.scale, limits: 0.6...1, step: 0.05)
+                    LabeledSlider(title: "Extra margin", valueLabel: "\(Int(draft.margin.rounded())) pt",
+                                  value: $draft.margin, limits: 0...48, step: 2)
+                } footer: {
+                    Text("Game size changes how much of the display the game uses. Extra margin adds space on every side.")
+                }
+                Section {
+                    Button("Reset to Defaults") { draft = GameScreenFit() }
+                }
+            }
+            .navigationTitle("Screen Fit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Apply") {
+                        if apply(draft) { dismiss() } else { saveFailed = true }
+                    }.fontWeight(.semibold)
+                }
+            }
+            .alert("Couldn’t save screen fit", isPresented: $saveFailed) {
+                Button("OK", role: .cancel) {}
+            }
+        }.navigationViewStyle(StackNavigationViewStyle()).tint(HollowStyle.accent)
+    }
+}
+
+private struct LabeledSlider: View {
+    let title: String
+    let valueLabel: String
+    @Binding var value: Double
+    let limits: ClosedRange<Double>
+    let step: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueLabel).monospacedDigit().foregroundColor(.secondary)
+            }.accessibilityHidden(true)
+            Slider(value: $value, in: limits, step: step)
+                .accessibilityLabel(Text(title))
+                .accessibilityValue(Text(valueLabel))
+        }
+    }
+}
+
+private struct FitPreview: View {
+    let settings: GameScreenFit
+    let aspect: Double
+    let portrait: Bool
+
+    var body: some View {
+        GeometryReader { area in
+            let ratio: CGFloat = portrait ? 0.52 : 2.1
+            let width = min(area.size.width, area.size.height * ratio)
+            let height = width / ratio
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let safe = portrait
+                ? CGRect(x: 0, y: height * 0.10, width: width, height: height * 0.84)
+                : bounds.insetBy(dx: width * 0.06, dy: 0)
+            let viewport = GameViewport.layout(in: bounds, safeArea: safe, gameAspect: aspect, settings: settings)
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 14).fill(HollowStyle.ink)
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(LinearGradient(colors: [HollowStyle.brand, HollowStyle.mint.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: viewport.width, height: viewport.height)
+                    .position(x: viewport.midX, y: viewport.midY)
+                Rectangle().strokeBorder(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    .frame(width: safe.width, height: safe.height)
+                    .position(x: safe.midX, y: safe.midY)
+            }
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(HollowStyle.accent.opacity(0.65), lineWidth: 1))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.accessibilityLabel("Example screen fit preview")
     }
 }
 
