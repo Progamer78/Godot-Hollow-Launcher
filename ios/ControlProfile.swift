@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 struct JoystickControl: Codable, Equatable, Identifiable {
     var identifier: UUID?

@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreGraphics
 
 func require(_ condition: @autoclosure () -> Bool, _ message: String) {
     precondition(condition(), message)
@@ -119,18 +120,20 @@ let tall = GameViewport.frame(width: 390, height: 780, aspect: 0.25)
 require(tall.height == 780 && tall.width == 195 && tall.x > 0, "Tall games fit inside portrait width and height")
 let landscape = GameViewport.frame(width: 780, height: 390, aspect: 16.0 / 9)
 require(landscape.width == 780 && landscape.height == 390, "Landscape rendering bounds remain full size")
-let displayBounds = CGRect(x: 0, y: 0, width: 844, height: 390)
-let hardwareSafe = CGRect(x: 47, y: 0, width: 750, height: 369)
+let displayBounds = CGRect(origin: .zero, size: CGSize(width: 844, height: 390))
+let hardwareSafe = CGRect(origin: CGPoint(x: 47, y: 0), size: CGSize(width: 750, height: 369))
 let protected = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 16.0 / 9,
                                     settings: GameScreenFit(edges: .safeArea))
 require(protected == hardwareSafe, "Landscape safe area keeps the game inside the asymmetric hardware insets")
 let customFit = GameScreenFit(edges: .safeArea, aspect: .classic, scale: 0.8, margin: 10)
 let customFrame = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 16.0 / 9, settings: customFit)
-require(hardwareSafe.contains(customFrame) &&
-        abs(customFrame.width / customFrame.height - 4.0 / 3) < 0.001 &&
-        abs(customFrame.height - 349 * 0.8) < 0.001 &&
-        customFrame.midX == hardwareSafe.midX && customFrame.midY == hardwareSafe.midY,
-        "Safe area, aspect ratio, margin and screen size combine without cropping or changing the center")
+let customRatio = Double(customFrame.width) / Double(customFrame.height)
+let expectedHeight = Double(hardwareSafe.height - 20) * 0.8
+require(hardwareSafe.contains(customFrame), "The custom viewport fits entirely inside the safe area")
+require(abs(customRatio - 4.0 / 3.0) < 0.001, "The custom viewport keeps the selected 4:3 ratio")
+require(abs(Double(customFrame.height) - expectedHeight) < 0.001, "Screen scale applies after the extra margin")
+require(abs(customFrame.midX - hardwareSafe.midX) < 0.001, "Screen scale preserves the horizontal center")
+require(abs(customFrame.midY - hardwareSafe.midY) < 0.001, "Screen scale preserves the vertical center")
 let fullFrame = GameViewport.layout(in: displayBounds, safeArea: hardwareSafe, gameAspect: 4.0 / 3,
                                     settings: GameScreenFit(edges: .fullScreen))
 require(fullFrame == displayBounds, "Full screen remains an explicit opt-out of hardware insets")
