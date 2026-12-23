@@ -277,6 +277,7 @@ class BuildToolsTests(unittest.TestCase):
             "drivers/sdl/joypad_sdl.cpp",
             "platform/ios/display_layer_ios.mm",
             "servers/rendering/shader_compiler.cpp", "servers/rendering/shader_compiler.h",
+            "core/io/file_access_pack.h", "core/io/file_access_pack.cpp",
         ]
         engine = ROOT / ".cache/godot-source"
         archive = ROOT / ".cache/source.zip"
