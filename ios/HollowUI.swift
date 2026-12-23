@@ -59,8 +59,8 @@ struct HollowGameRow: View {
         }.accessibilityElement(children: .combine)
          .task(id: (game.coverRevision ?? game.installRevision)) {
              let directory = library.directory(game.id), save = library.saveURL(game)
-             let pack = library.packURL(game), cover = game.pack.cover, revision = game.installRevision
-             let image = await Task.detached(priority: .utility) { GameCover.preview(directory: directory, saves: save, pack: pack, cover: cover, revision: revision) }.value
+             let pack = library.packURL(game), packCover = game.pack.cover, revision = game.installRevision
+             let image = await Task.detached(priority: .utility) { GameCover.preview(directory: directory, saves: save, pack: pack, cover: packCover, revision: revision) }.value
              if !Task.isCancelled { cover = image }
          }
     }
