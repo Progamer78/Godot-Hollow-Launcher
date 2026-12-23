@@ -1,5 +1,10 @@
 import Foundation
 
+struct PackCover: Codable, Equatable {
+    let offset: UInt64
+    let bytes: UInt64
+}
+
 struct PackInfo: Codable, Equatable {
     let format: UInt32
     let major: UInt32
@@ -14,6 +19,7 @@ struct PackInfo: Codable, Equatable {
     var encryptedDirectory: Bool? = nil
     var requiresDotnet: Bool? = nil
     var steamStartup: Bool? = nil
+    var cover: PackCover? = nil
     var needsKey: Bool { (encryptedScriptCount ?? 0) > 0 || (encryptedFileCount ?? 0) > 0 || encryptedDirectory == true }
     var version: String { "\(major).\(minor).\(patch)" }
 }
@@ -91,6 +97,8 @@ enum PCKInspector {
         }
         var names = Set<String>(), hasProject = false
         var binarySettings: PackAsset?
+        var textSettings: PackAsset?
+        var coverAssets: [String: PackAsset] = [:]
         var steamScript: PackAsset?
         var ranges: [(UInt64, UInt64)] = []
         var nativeFiles: [String] = []
@@ -127,9 +135,14 @@ enum PCKInspector {
             if encrypted { encryptedFiles.append(asset) }
             hasProject = hasProject || path == "project.binary" || path == "project.godot"
             if path == "project.binary" { binarySettings = asset }
+            if path == "project.godot" { textSettings = asset }
             if path == "scripts/Steam.gd" { steamScript = asset }
             if path == "project.godot", size == 0 { throw PackError.invalid("Empty project settings file.") }
             let ext = (path as NSString).pathExtension.lowercased()
+            if flags & 1 == 0 && !encrypted && size <= 6 << 20 && coverAssets.count < 12_000,
+               ["png", "jpg", "jpeg", "webp", "ctex", "import"].contains(ext) {
+                coverAssets[path] = asset
+            }
             if ext == "gde" {
                 encryptedScripts += 1
                 encryptedEntries.append(asset)
@@ -216,7 +229,66 @@ enum PCKInspector {
             }
             guard hasManagedAssembly || externalAssembly else { throw PackError.invalid("This C# export keeps its compiled game assembly outside the PCK. Import the complete game ZIP including its data_ folder, or use a complete Android APK.") }
         }
-        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: dotnetExample == nil ? nil : true, steamStartup: steamStartup)
+        var cover: PackCover?
+        if flags & 1 == 0 && encryptedFiles.isEmpty && encryptedScripts == 0 {
+            cover = try? findCover(file, assets: coverAssets, settings: binarySettings ?? textSettings)
+        }
+        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: dotnetExample == nil ? nil : true, steamStartup: steamStartup, cover: cover)
+    }
+
+    private static func findCover(_ file: PackReader, assets: [String: PackAsset], settings: PackAsset?) throws -> PackCover? {
+        guard let settings, settings.size <= 1 << 20, !assets.isEmpty else { return nil }
+        try file.seek(settings.offset)
+        let data = try file.read(Int(settings.size))
+        func u32(_ bytes: Data, _ index: Int) -> Int {
+            bytes[index..<(index + 4)].enumerated().reduce(0) { $0 | Int($1.element) << ($1.offset * 8) }
+        }
+        func stringValue(_ text: String, key: String) -> String? {
+            for line in text.split(whereSeparator: \.isNewline) {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key else { continue }
+                let value = parts[1].trimmingCharacters(in: .whitespaces)
+                if value.hasPrefix("\"res://"), value.hasSuffix("\"") { return String(value.dropFirst().dropLast()) }
+            }
+            return nil
+        }
+        var icon: String?
+        if data.count >= 8 && data.prefix(4) == Data("ECFG".utf8) {
+            var index = 8
+            for _ in 0..<min(32_000, u32(data, 4)) {
+                guard index <= data.count - 4 else { break }
+                let keyBytes = u32(data, index); index += 4
+                guard keyBytes <= data.count - index - 4 else { break }
+                let key = data[index..<(index + keyBytes)]
+                index += keyBytes
+                let length = u32(data, index); index += 4
+                guard length <= data.count - index else { break }
+                if key.elementsEqual("application/config/icon".utf8), length >= 8, u32(data, index) == 4 {
+                    let count = u32(data, index + 4)
+                    if count <= length - 8 { icon = String(data: data[(index + 8)..<(index + 8 + count)], encoding: .utf8) }
+                    break
+                }
+                index += length
+            }
+        } else if let text = String(data: data, encoding: .utf8) {
+            icon = stringValue(text, key: "config/icon")
+        }
+        guard let icon, icon.hasPrefix("res://") else { return nil }
+        let path = String(icon.dropFirst(6))
+        if let image = assets[path] { return PackCover(offset: image.offset, bytes: image.size) }
+        // Godot 4 normally retains an import redirect and a GST2 texture.
+        // The first lossless mip can be displayed directly with ImageIO.
+        guard let redirect = assets[path + ".import"], redirect.size <= 64 << 10 else { return nil }
+        try file.seek(redirect.offset)
+        guard let text = String(data: try file.read(Int(redirect.size)), encoding: .utf8),
+              let target = stringValue(text, key: "path"), target.hasSuffix(".ctex"),
+              let texture = assets[String(target.dropFirst(6))], texture.size > 56 else { return nil }
+        try file.seek(texture.offset)
+        let header = try file.read(56)
+        let imageBytes = u32(header, 52)
+        guard header.prefix(4) == Data("GST2".utf8), [1, 2].contains(u32(header, 36)),
+              imageBytes > 0, UInt64(imageBytes) <= texture.size - 56 else { return nil }
+        return PackCover(offset: texture.offset + 56, bytes: UInt64(imageBytes))
     }
 }
 

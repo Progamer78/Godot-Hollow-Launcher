@@ -90,6 +90,8 @@ class PlayerTools : public PlayerToolsBase {
     std::set<uint64_t> discovery_seen;
     int virtual_pad = -1;
     int original_fps = -1;
+    double initial_master_db = 0.0;
+    bool launcher_volume_set = false;
     bool owns_tools_pause = false;
     bool owns_playback_pause = false;
     bool previous_pause = false;

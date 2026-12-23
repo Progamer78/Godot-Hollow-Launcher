@@ -21,10 +21,13 @@ struct SaveManager: View {
     @State private var status = ""
     @State private var busy = false
     @State private var importing = false
+    @State private var choosingSyncFolder = false
     @State private var shared: URL?
     @State private var sharing = false
     @State private var requestedAction: SaveAction?
     @State private var editingFile: EditableSave?
+    @State private var browsingBackup: SaveSnapshot?
+    @State private var showingSync = false
     @State private var policy = BackupPolicy()
     private var matchingFiles: [SaveFileEntry] { files.filter { fileQuery.isEmpty || $0.name.localizedCaseInsensitiveContains(fileQuery) } }
     var body: some View {
@@ -41,6 +44,10 @@ struct SaveManager: View {
                 }
                 Button("Import Saves from ZIP") { importing = true }
                 if !status.isEmpty { Text(status).font(.caption) }
+            }.disabled(busy)
+            Section(header: Text("Transfer between devices"), footer: Text("Publish a dated save ZIP to a folder in Files, including iCloud Drive or other providers. On your other device, use Import Saves from ZIP. Hollow keeps the old export and backs up local saves before replacing them.")) {
+                Button { showingSync = true } label: { Label("Save Sync", systemImage: "arrow.triangle.2.circlepath") }
+                Button("Copy Saves to a Files Folder…") { choosingSyncFolder = true }
             }.disabled(busy)
             Section(header: Text("Automatic backup options"), footer: Text("Limits apply per game and only to automatic backups. Manual backups are not deleted. Creating a backup temporarily needs space for the new copy before older backups are pruned. Logs and shader caches are excluded. Save restore, import and file editing always require a protective backup. Full previous game downloads are not retained.")) {
                 Toggle("Before launching", isOn: $policy.beforeLaunch)
@@ -59,15 +66,19 @@ struct SaveManager: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(snapshot.label)
                         Text("\(DateFormatter.localizedString(from: snapshot.created, dateStyle: .short, timeStyle: .short)) - \(ByteCountFormatter.string(fromByteCount: snapshot.bytes, countStyle: .file))").font(.caption).foregroundColor(.secondary)
+                        if let omitted = snapshot.omittedLinks, !omitted.isEmpty {
+                            Text("\(omitted.count) linked entries skipped").font(.caption).foregroundColor(.orange)
+                        }
                         HStack {
-                            Button("Restore") { requestedAction = .restore(snapshot) }
+                            Button("Browse") { browsingBackup = snapshot }
+                            Button("Restore") { requestedAction = .restore(snapshot) }.disabled(snapshot.omittedLinks?.isEmpty == false)
                             Spacer()
                             Button("Delete") { requestedAction = .delete(snapshot) }.foregroundColor(.red)
                         }.buttonStyle(BorderlessButtonStyle())
                     }
                 }
             }.disabled(busy)
-            Section(header: Text("All saved files"), footer: Text("Binary, encrypted and large saves are listed too, but remain read-only. UTF-8 JSON, CFG, INI, TXT and CSV up to 256 KB can be edited before Play, with a backup. Diagnostic logs and shader caches are excluded.")) {
+            Section(header: Text("All saved files"), footer: Text("Edit text or JSON saves up to 4 MB before playing. Use Browse on an older backup to see what it contains. Linked entries and diagnostic files are omitted from new backups.")) {
                 if let fileError = fileError { Text("Could not read saves: \(fileError)").foregroundColor(.orange) }
                 else if files.isEmpty { Text("No saved files were found in this game's user folder. Some games store progress beside their assets; check Game Files & Companion Folders too.").foregroundColor(.secondary).font(.subheadline) }
                 if !files.isEmpty {
@@ -76,14 +87,14 @@ struct SaveManager: View {
                 }
                 ForEach(Array(matchingFiles.dropFirst(filePage * 100).prefix(100))) { entry in
                     Button {
-                        if entry.editable {
+                        if entry.editable || entry.canInspectContent {
                             do { editingFile = EditableSave(name: entry.name, text: try library.vault.preview(game.id, name: entry.name)) }
                             catch { status = error.localizedDescription; fileInfo = entry }
                         } else { fileInfo = entry }
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(entry.name).font(.subheadline)
-                            Text("\(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file)) · \(entry.detail)").font(.caption).foregroundColor(.secondary)
+                            Text(entry.link ? entry.detail : "\(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file)) · \(entry.detail)").font(.caption).foregroundColor(.secondary)
                         }
                     }
                 }
@@ -103,6 +114,32 @@ struct SaveManager: View {
             case .failure(let error): if !ImportCancellation.contains(error) { status = error.localizedDescription }
             }
         }
+        .background(Color.clear.fileImporter(isPresented: $choosingSyncFolder, allowedContentTypes: [.folder]) { result in
+            switch result {
+            case .success(let folder):
+                let prefix = game.displayName.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
+                let prefixName = String(prefix.prefix(40))
+                let timestamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+                work {
+                    let access = folder.startAccessingSecurityScopedResource()
+                    defer { if access { folder.stopAccessingSecurityScopedResource() } }
+                    let archive = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".zip")
+                    defer { try? FileManager.default.removeItem(at: archive) }
+                    try library.vault.export(game.id, to: archive)
+                    let name = "\(prefixName)-\(timestamp)-\(UUID().uuidString.prefix(8)).zip"
+                    var coordinationError: NSError?
+                    var copyError: Error?
+                    NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { destination in
+                        do { try FileManager.default.copyItem(at: archive, to: destination.appendingPathComponent(name)) }
+                        catch { copyError = error }
+                    }
+                    if let coordinationError { throw coordinationError }
+                    if let copyError { throw copyError }
+                }
+            case .failure(let error):
+                if !ImportCancellation.contains(error) { status = error.localizedDescription }
+            }
+        })
         .alert(item: $requestedAction) { action in
             switch action {
             case .restore(let snapshot):
@@ -120,12 +157,16 @@ struct SaveManager: View {
         }
         .sheet(isPresented: $sharing, onDismiss: { if let file = shared { try? FileManager.default.removeItem(at: file) }; shared = nil }) { if let file = shared { ShareFiles(items: [file]) } }
         .sheet(item: $editingFile, onDismiss: reload) { file in SaveTextEditor(game: game, file: file) }
+        .sheet(isPresented: $showingSync, onDismiss: reload) { SaveSyncPanel(game: game, vault: library.vault) }
+        .sheet(item: $browsingBackup) { snapshot in
+            BackupBrowser(gameID: game.id, snapshot: snapshot, vault: library.vault)
+        }
         .sheet(item: $fileInfo) { entry in
             NavigationView {
                 Form {
                     Text(entry.name).textSelection(.enabled)
-                    Text(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file))
-                    Text(entry.link ? "This is a symbolic link. Hollow lists it without following it. Backups refuse links to avoid copying unrelated files. The backup error identifies the name, so you can inspect it in Files." : "This file exists, but its format or size cannot be edited here. The game may use a binary or encrypted save format. Ordinary saved files are preserved unchanged by backups and ZIP export.")
+                    if !entry.link { Text(ByteCountFormatter.string(fromByteCount: entry.bytes, countStyle: .file)) }
+                    Text(entry.link ? "This entry points to another location. Hollow leaves it alone and backs up regular save files. Check Browse on older backups or check the game’s companion files for the original save data." : "Hollow can’t edit this file in its current format. The original bytes are preserved by backups.")
                     Text("Files → Godot Hollow Launcher → GodotPlayerSaves → \(game.id.uuidString)").font(.caption).textSelection(.enabled)
                     if !status.isEmpty && status != "Ready" { Text(status).font(.caption).foregroundColor(.orange) }
                 }.navigationTitle("Save File Info").toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { fileInfo = nil } } }
@@ -150,6 +191,45 @@ struct SaveManager: View {
                 if case .failure(let error) = result { status = error.localizedDescription }
             }
         }
+    }
+}
+
+private struct BackupBrowser: View {
+    let gameID: UUID
+    let snapshot: SaveSnapshot
+    let vault: SaveVault
+    @Environment(\.dismiss) private var dismiss
+    @State private var files: [SaveFileEntry] = []
+    @State private var query = ""
+    @State private var shown = 100
+    @State private var error: String?
+    @State private var preview: EditableSave?
+
+    var body: some View {
+        NavigationView {
+            List {
+                if let error { Text(error).foregroundColor(.orange) }
+                let matches = files.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+                if matches.isEmpty && error == nil { Text(files.isEmpty ? "No files in this backup." : "No matching files.") }
+                ForEach(matches.prefix(shown)) { entry in
+                    Button(entry.name) {
+                        do { preview = EditableSave(name: entry.name, text: try vault.preview(gameID, snapshot: snapshot, name: entry.name)); error = nil }
+                        catch { self.error = error.localizedDescription }
+                    }.disabled(!entry.editable && !entry.canInspectContent)
+                }
+                if matches.count > shown { Button("Show More") { shown += 100 } }
+                if let preview { Section(preview.name) { Text(preview.text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled) } }
+            }
+            .searchable(text: $query)
+            .onChange(of: query) { _ in shown = 100 }
+            .navigationTitle("Backup Files")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .task {
+                let id = gameID, snapshot = snapshot, vault = vault
+                let result = await Task.detached(priority: .userInitiated) { Result { try vault.browse(id, snapshot: snapshot) } }.value
+                do { files = try result.get() } catch { self.error = error.localizedDescription }
+            }
+        }.navigationViewStyle(StackNavigationViewStyle())
     }
 }
 
@@ -182,9 +262,11 @@ private struct SaveTextEditor: View {
     @State private var error: String?
     @State private var discarding = false
     @State private var showingFields = false
+    @State private var viewRaw: Bool
     init(game: Game, file: EditableSave) {
         self.game = game; self.file = file
         _text = State(initialValue: file.text); _original = State(initialValue: file.text)
+        _viewRaw = State(initialValue: !file.name.lowercased().hasSuffix(".json") || file.text.utf8.count < 256 * 1024)
     }
     var body: some View {
         NavigationView {
@@ -195,13 +277,23 @@ private struct SaveTextEditor: View {
                     if file.name.lowercased().hasSuffix(".json") {
                         HStack {
                             Button("Browse & Edit Fields") { showingFields = true }
-                            Spacer(); Button("Format JSON") { formatJSON() }
+                            Spacer()
+                            if viewRaw { Button("Format JSON") { formatJSON() } }
+                            else { Button("Open Raw Text") { viewRaw = true } }
                         }.font(.subheadline)
                     }
                     if !message.isEmpty { Text(message).font(.caption).foregroundColor(HollowStyle.accent) }
                 }.padding()
                 Divider()
-                SaveSourceEditor(text: $text, editable: !saving)
+                if viewRaw {
+                    SaveSourceEditor(text: $text, editable: !saving)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Large JSON save").font(.headline)
+                        Text("Browse & Edit Fields opens a searchable list of values. Tap Save here after editing to write your changes.").foregroundColor(.secondary)
+                    }.padding()
+                    Spacer()
+                }
                 if saving { ProgressView("Backing up and saving…").padding() }
             }.navigationTitle((file.name as NSString).lastPathComponent).navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -245,6 +337,7 @@ private struct SaveSourceEditor: UIViewRepresentable {
         let view = UITextView()
         view.delegate = context.coordinator
         view.font = UIFontMetrics.default.scaledFont(for: UIFont.monospacedSystemFont(ofSize: 16, weight: .regular))
+        view.layoutManager.allowsNonContiguousLayout = true
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear; view.textColor = .label
         view.autocapitalizationType = .none; view.autocorrectionType = .no; view.spellCheckingType = .no
@@ -286,26 +379,7 @@ struct StorageManager: View {
                     Button("Offload Game…", role: .destructive) { confirmingOffload = true }.disabled(busy || library.importing || library.readOnly)
                 }
             }
-            Button("Clear Rebuildable Shader Cache") {
-                busy = true
-                DispatchQueue.global(qos: .userInitiated).async {
-                  do {
-                    let gameRoot = library.saveURL(game)
-                    let cache = gameRoot.appendingPathComponent("shader_cache")
-                    // Only this documented engine cache is disposable. Never
-                    // guess that a game's own 'cache' folder can be deleted.
-                    if FileManager.default.fileExists(atPath: cache.path) {
-                        guard try gameRoot.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
-                              try cache.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
-                              cache.resolvingSymlinksInPath().path == gameRoot.resolvingSymlinksInPath().appendingPathComponent("shader_cache").path else { throw PackError.invalid("Unsafe cache link.") }
-                        try FileManager.default.removeItem(at: cache)
-                    }
-                    DispatchQueue.main.async { busy = false; reload() }
-                  } catch { DispatchQueue.main.async { busy = false; summary = error.localizedDescription } }
-                }
-            }
-            .disabled(busy)
-            Text("Game assets and saves are retained. Shader caches rebuild when the game starts.").font(.caption)
+            Section(header: Text("Shader cache")) { ShaderCacheControls(game: game) }
         }.navigationTitle("Storage").onAppear { reload() }
         .confirmationDialog("Offload \(current.displayName)?", isPresented: $confirmingOffload, titleVisibility: .visible) {
             Button(keepCompanions ? "Remove Game Pack, Keep Progress" : "Remove Game Pack & Companion Files", role: .destructive) {
@@ -332,6 +406,69 @@ struct StorageManager: View {
             let companionSize = measure(library.gameFilesURL(game))
             let result = "Installed game pack: \(ByteCountFormatter.string(fromByteCount: packBytes, countStyle: .file))\nCompanion files: \(companionSize)\nSaves and caches: \(saves)\nBackups: \(backups)"
             DispatchQueue.main.async { summary = result; busy = false }
+        }
+    }
+}
+
+struct ShaderCacheControls: View {
+    let game: Game
+    @EnvironmentObject private var library: GameLibrary
+    @State private var size = Int64(0)
+    @State private var busy = false
+    @State private var confirming = false
+    @State private var failure: String?
+    private var current: Game { library.games.first { $0.id == game.id } ?? game }
+    var body: some View {
+        HStack {
+            Text("Shader cache"); Spacer()
+            Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)).foregroundColor(.secondary)
+        }.accessibilityElement(children: .combine)
+        Toggle("Protect shader cache", isOn: Binding(get: { current.shaderCacheLocked == true }, set: { value in
+            var updated = current
+            updated.shaderCacheLocked = value
+            library.update(updated)
+        })).disabled(busy || library.readOnly)
+        if current.shaderCacheLocked == true {
+            Label("Reset is locked. Safe Launch and game replacement keep this cache.", systemImage: "lock.shield")
+                .font(.caption).foregroundColor(.secondary)
+        }
+        Button("Reset Shaders…") { confirming = true }.disabled(size == 0 || busy || library.readOnly || current.shaderCacheLocked == true)
+            .confirmationDialog("Reset this game's shaders?", isPresented: $confirming, titleVisibility: .visible) {
+                Button("Reset Shader Cache", role: .destructive) { measure(clear: true) }
+            } message: { Text("The game will rebuild this cache on its next launch. Expect more stutter the first time you visit an area.") }
+        if let failure { Text(failure).font(.caption).foregroundColor(.orange) }
+        if current.shaderCacheClearedAt != nil {
+            Text("Shaders will rebuild as you play next time.").font(.caption).foregroundColor(.secondary)
+        }
+        Color.clear.frame(height: 0).accessibilityHidden(true).onAppear { measure(clear: false) }
+    }
+    private func measure(clear: Bool) {
+        guard !busy && (!clear || current.shaderCacheLocked != true) else { return }
+        let root = library.saveURL(game)
+        let folder = root.appendingPathComponent("shader_cache")
+        busy = true
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result {
+                let fm = FileManager.default
+                if clear {
+                    guard (try? fm.destinationOfSymbolicLink(atPath: root.path)) == nil,
+                          (try? fm.destinationOfSymbolicLink(atPath: folder.path)) == nil else { throw PackError.invalid("Shader cache folder is a symbolic link.") }
+                    if fm.fileExists(atPath: folder.path) { try fm.removeItem(at: folder) }
+                    return Int64(0)
+                }
+                return try SafeFiles.catalog(folder).reduce(Int64(0)) { $0 + $1.bytes }
+            }
+            DispatchQueue.main.async {
+                busy = false
+                do {
+                    size = try result.get()
+                    failure = nil
+                    if clear, var current = library.games.first(where: { $0.id == game.id }) {
+                        current.shaderCacheClearedAt = Date()
+                        library.update(current)
+                    }
+                } catch { failure = error.localizedDescription }
+            }
         }
     }
 }

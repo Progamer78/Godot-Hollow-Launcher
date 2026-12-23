@@ -7,6 +7,7 @@
 #include <cstring>
 #include <set>
 #include <limits>
+#include <algorithm>
 
 namespace PlayerArchive {
 static voidpf ZCALLBACK open_file(voidpf, const void *path, int mode) {
@@ -75,7 +76,7 @@ bool list(const std::string &archive, std::vector<Entry> &entries, std::string &
     if (!ok) { entries.clear(); error = "Unsafe, encrypted, oversized, duplicate, or unsupported ZIP entries. Nothing was installed."; }
     return ok;
 }
-bool extract(const std::string &archive, const std::string &name, const std::string &destination, uint64_t limit, std::string &error, uint64_t position, uint64_t index) {
+bool extract(const std::string &archive, const std::string &name, const std::string &destination, uint64_t limit, std::string &error, uint64_t position, uint64_t index, const std::function<bool(uint64_t, uint64_t)> &progress, uint64_t begin, uint64_t end) {
     auto io = callbacks(); unzFile zip = unzOpen2_64(archive.c_str(), &io);
     bool opened = false; FILE *output = nullptr; bool ok = zip && safe_path(name);
     if (ok && position != UINT64_MAX) {
@@ -85,6 +86,10 @@ bool extract(const std::string &archive, const std::string &name, const std::str
     unz_file_info64 info = {};
     if (ok) ok = unzGetCurrentFileInfo64(zip, &info, nullptr, 0, nullptr, 0, nullptr, 0) == UNZ_OK && !(info.flag & 1) && info.uncompressed_size <= limit;
     if (ok) {
+        if (end == UINT64_MAX) end = info.uncompressed_size;
+        ok = begin <= end && end <= info.uncompressed_size;
+    }
+    if (ok) {
         if (info.size_filename != name.size()) ok = false;
         else {
             std::vector<char> actual(name.size() + 1);
@@ -93,19 +98,23 @@ bool extract(const std::string &archive, const std::string &name, const std::str
     }
     if (ok) { opened = unzOpenCurrentFile(zip) == UNZ_OK; ok = opened; }
     if (ok) { output = std::fopen(destination.c_str(), "wb"); ok = output != nullptr; }
-    std::vector<char> buffer(256 * 1024); uint64_t written = 0;
+    std::vector<char> buffer(256 * 1024); uint64_t consumed = 0; bool cancelled = false;
     while (ok) {
+        if (progress && !progress(consumed, info.uncompressed_size)) { cancelled = true; ok = false; break; }
         int count = unzReadCurrentFile(zip, buffer.data(), unsigned(buffer.size()));
         if (count < 0) { ok = false; break; }
         if (count == 0) break;
-        if (uint64_t(count) > limit - written || std::fwrite(buffer.data(), 1, count, output) != size_t(count)) { ok = false; break; }
-        written += count;
+        if (uint64_t(count) > info.uncompressed_size - consumed) { ok = false; break; }
+        const uint64_t from = std::max(begin, consumed);
+        const uint64_t to = std::min(end, consumed + uint64_t(count));
+        if (from < to && std::fwrite(buffer.data() + (from - consumed), 1, size_t(to - from), output) != size_t(to - from)) { ok = false; break; }
+        consumed += count;
     }
     if (output && std::fclose(output) != 0) ok = false;
     if (opened && unzCloseCurrentFile(zip) != UNZ_OK) ok = false; // CRC integrity.
     if (zip) unzClose(zip);
-    if (written != info.uncompressed_size) ok = false;
-    if (!ok) { if (output) std::remove(destination.c_str()); error = "ZIP extraction failed (CRC, truncated file, size limit, or insufficient storage)."; }
+    if (consumed != info.uncompressed_size) ok = false;
+    if (!ok) { if (output) std::remove(destination.c_str()); error = cancelled ? "Import cancelled." : "ZIP extraction failed (CRC, truncated file, size limit, or insufficient storage)."; }
     return ok;
 }
 bool create(const std::string &archive, const std::vector<std::string> &paths, const std::vector<std::string> &names, std::string &error) {

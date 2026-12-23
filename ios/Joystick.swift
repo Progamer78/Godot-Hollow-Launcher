@@ -45,6 +45,10 @@ struct JoystickEditor: View {
                     Slider(value: $joystick.deadzone, in: 0.08...0.5, step: 0.01).accessibilityLabel("Joystick deadzone")
                 }
                 Button("Remove Joystick", action: onDelete).foregroundColor(.red)
+                Section(header: Text("Extra bindings")) {
+                    TextField("Sprint key past 90% tilt", text: Binding(get: { joystick.sprintKey ?? "" }, set: { joystick.sprintKey = $0 }))
+                    TextField("Double-tap key", text: Binding(get: { joystick.doubleTapKey ?? "" }, set: { joystick.doubleTapKey = $0 }))
+                }
             }
             .navigationTitle("Joystick")
             .toolbar {
@@ -65,10 +69,12 @@ struct JoystickEditor: View {
 
 struct JoystickSurface: UIViewRepresentable {
     let configuration: JoystickControl
+    var hapticStyle = "off"
     func makeUIView(context: Context) -> JoystickTouchView { JoystickTouchView() }
     func updateUIView(_ view: JoystickTouchView, context: Context) {
         if view.configuration != configuration { view.cancelTouch() }
         view.configuration = configuration
+        view.hapticStyle = hapticStyle
         view.setNeedsLayout()
     }
     static func dismantleUIView(_ view: JoystickTouchView, coordinator: ()) { view.cancelTouch() }
@@ -76,12 +82,16 @@ struct JoystickSurface: UIViewRepresentable {
 
 final class JoystickTouchView: UIView {
     var configuration = JoystickControl()
+    var hapticStyle = "off"
     private let ring = UIView()
     private let knob = UIView()
     private var activeTouch: UITouch?
     private var origin = CGPoint.zero
     private var held = Set<String>()
     private var analogActive = false
+    private var sprinting = false
+    private var lastTap = -Double.infinity
+    private var touchMoved = false
     private var previousSize = CGSize.zero
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -129,7 +139,11 @@ final class JoystickTouchView: UIView {
         let radius = CGFloat(configuration.diameter * 0.34)
         let dx = point.x - origin.x, dy = point.y - origin.y
         let distance = hypot(dx, dy), scale = distance > radius ? radius / distance : 1
-        let next = configuration.output == "gamepad" ? Set<String>() : configuration.keys(dx: Double(dx / radius), dy: Double(dy / radius))
+        var next = configuration.output == "gamepad" ? Set<String>() : configuration.keys(dx: Double(dx / radius), dy: Double(dy / radius))
+        if let key = configuration.sprintKey {
+            sprinting = distance >= radius * (sprinting ? 0.8 : 0.9)
+            if sprinting { next.insert(key) }
+        }
         if configuration.output == "gamepad" {
             analogActive = true
             let axes = configuration.analog(dx: Double(dx / radius), dy: Double(dy / radius))
@@ -147,6 +161,7 @@ final class JoystickTouchView: UIView {
             GameInput.axis((configuration.axis ?? 0) + 1, value: 0, source: configuration.id.uuidString)
         }
         analogActive = false
+        sprinting = false
         for key in GameInput.ordered(held).reversed() { GameInput.key(key, pressed: false) }
         held.removeAll(); activeTouch = nil
         drawStick(offset: .zero)
@@ -154,16 +169,28 @@ final class JoystickTouchView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil, let touch = touches.first else { return }
         activeTouch = touch
+        touchMoved = false
+        playControlHaptic(hapticStyle)
+        if let key = configuration.doubleTapKey, touch.timestamp - lastTap <= 0.28 {
+            GameInput.key(key, pressed: true); GameInput.key(key, pressed: false)
+            lastTap = -.infinity; touchMoved = true
+        }
         if configuration.mode == "floating" { origin = touch.location(in: self) }
         else { origin = CGPoint(x: bounds.midX, y: bounds.midY) }
         update(touch.location(in: self))
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = activeTouch, touches.contains(touch) else { return }
+        if hypot(touch.location(in: self).x - origin.x, touch.location(in: self).y - origin.y) >= 10 { touchMoved = true }
         update(touch.location(in: self))
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let touch = activeTouch, touches.contains(touch) { cancelTouch() }
+        if let touch = activeTouch, touches.contains(touch) {
+            if !touchMoved { lastTap = touch.timestamp }
+            cancelTouch()
+        }
     }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { touchesEnded(touches, with: event) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let touch = activeTouch, touches.contains(touch) { lastTap = -.infinity; cancelTouch() }
+    }
 }

@@ -2,13 +2,28 @@ import SwiftUI
 import UIKit
 import QuartzCore
 
+func playControlHaptic(_ style: String) {
+    let impact: UIImpactFeedbackGenerator.FeedbackStyle
+    switch style {
+    case "light": impact = .light
+    case "medium": impact = .medium
+    case "rigid": impact = .rigid
+    default: return
+    }
+    UIImpactFeedbackGenerator(style: impact).impactOccurred()
+}
+
 final class KeyButton: UIButton {
     // Never expose a callback as Objective-C `release`: UIKit/ARC use that
     // selector for object lifetime, including during view construction.
     var mappedKey = ""
     var extraKeys: [String] = []
     var behavior = "hold"
-    var haptics = false
+    var hapticStyle = "off"
+    var repeatHz = 8.0
+    var doubleTapKey: String?
+    var macro: [ControlMacroStep] = []
+    private var lastTap = -Double.infinity
     private var heldKeys: [String] = []
     private var repeatTimer: Timer?
     private var orderedKeys: [String] {
@@ -31,33 +46,66 @@ final class KeyButton: UIButton {
     override var isSelected: Bool { didSet { refreshAppearance() } }
     private func refreshAppearance() { backgroundColor = isHighlighted || isSelected ? UIColor.systemTeal.withAlphaComponent(0.8) : UIColor.black.withAlphaComponent(0.6) }
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-        if haptics { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        playControlHaptic(hapticStyle)
+        if let key = doubleTapKey, touch.timestamp - lastTap <= 0.28 {
+            lastTap = -.infinity
+            GameInput.key(key, pressed: true); GameInput.key(key, pressed: false)
+        } else { lastTap = touch.timestamp }
+        if behavior == "macro" {
+            resetHeldInputs()
+            runMacro(step: 0)
+            return true
+        }
         if behavior == "toggle", !heldKeys.isEmpty { resetHeldInputs(); return true }
         guard heldKeys.isEmpty else { return false }
         let keys = orderedKeys
-        for key in keys { GameInput.key(key, pressed: true) }
-        heldKeys = keys
+        press(keys)
         if behavior == "toggle" { isSelected = true; accessibilityValue = "On" }
         if behavior == "repeat" {
-            for key in heldKeys.reversed() { GameInput.key(key, pressed: false) }; heldKeys = []
-            let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.5 / repeatHz, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
-                for key in self.orderedKeys { GameInput.key(key, pressed: true) }
-                for key in self.orderedKeys.reversed() { GameInput.key(key, pressed: false) }
+                if self.heldKeys.isEmpty { self.press(keys) } else { self.lift() }
             }
             repeatTimer = timer; RunLoop.main.add(timer, forMode: .common)
         }
         isHighlighted = true
         return true
     }
+    private func press(_ keys: [String]) {
+        heldKeys = keys
+        for key in keys { GameInput.key(key, pressed: true) }
+    }
+    private func lift() {
+        for key in heldKeys.reversed() { GameInput.key(key, pressed: false) }
+        heldKeys.removeAll()
+    }
+    private func schedule(after interval: TimeInterval, run: @escaping (KeyButton) -> Void) {
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.repeatTimer = nil
+            run(self)
+        }
+        repeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+    private func runMacro(step index: Int) {
+        guard macro.indices.contains(index) else { return }
+        let step = macro[index]
+        press([step.key])
+        schedule(after: 0.05) { button in
+            button.lift()
+            if button.macro.indices.contains(index + 1) {
+                button.schedule(after: max(0.02, Double(step.waitMS) / 1000)) { $0.runMacro(step: index + 1) }
+            }
+        }
+    }
     @objc func resetHeldInputs() {
         repeatTimer?.invalidate(); repeatTimer = nil
-        for key in heldKeys.reversed() { GameInput.key(key, pressed: false) }
-        heldKeys = []
+        lift()
         isSelected = false; accessibilityValue = behavior == "toggle" ? "Off" : nil
         isHighlighted = false
     }
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { if behavior != "toggle" { resetHeldInputs() } }
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) { if behavior != "toggle" && behavior != "macro" { resetHeldInputs() } }
     override func cancelTracking(with event: UIEvent?) { resetHeldInputs() }
 }
 
@@ -67,6 +115,7 @@ struct KeySurface: UIViewRepresentable {
     var configuration: ControlButton? = nil
     var highContrast = false
     var haptics = false
+    var hapticStyle: String? = nil
     func makeUIView(context: Context) -> KeyButton {
         let button = KeyButton(type: .custom)
         button.backgroundColor = UIColor.black.withAlphaComponent(0.65)
@@ -79,9 +128,13 @@ struct KeySurface: UIViewRepresentable {
         return button
     }
     func updateUIView(_ button: KeyButton, context: Context) {
-        if button.mappedKey != key || button.extraKeys != (configuration?.combo ?? []) || button.behavior != (configuration?.behavior ?? "hold") { button.resetHeldInputs() }
+        let hz = configuration?.repeatHz ?? 8
+        let macro = configuration?.macro ?? []
+        if button.mappedKey != key || button.extraKeys != (configuration?.combo ?? []) || button.behavior != (configuration?.behavior ?? "hold") || button.repeatHz != hz || button.macro != macro { button.resetHeldInputs() }
         button.mappedKey = key
-        button.extraKeys = configuration?.combo ?? []; button.behavior = configuration?.behavior ?? "hold"; button.haptics = haptics
+        button.extraKeys = configuration?.combo ?? []; button.behavior = configuration?.behavior ?? "hold"
+        button.hapticStyle = hapticStyle ?? (haptics ? "light" : "off")
+        button.repeatHz = hz; button.macro = macro; button.doubleTapKey = configuration?.doubleTapKey
         button.layer.borderWidth = highContrast ? 3 : 1
         button.layer.borderColor = highContrast ? UIColor.white.cgColor : UIColor.systemTeal.withAlphaComponent(0.45).cgColor
         button.accessibilityLabel = "\(title), \(key)"

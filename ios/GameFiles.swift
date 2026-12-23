@@ -24,7 +24,7 @@ enum GameFiles {
             return files.contains { $0.pathExtension.lowercased() == "dll" && !$0.lastPathComponent.lowercased().hasPrefix("system.") && !$0.lastPathComponent.lowercased().hasPrefix("microsoft.") && $0.lastPathComponent != "GodotSharp.dll" && $0.lastPathComponent != "mscorlib.dll" && $0.lastPathComponent != "netstandard.dll" && $0.lastPathComponent != "coreclr.dll" && $0.lastPathComponent != "hostfxr.dll" && $0.lastPathComponent != "hostpolicy.dll" && $0.lastPathComponent != "clrjit.dll" && $0.lastPathComponent != "mscordaccore.dll" && $0.lastPathComponent != "mscordbi.dll" }
         }
     }
-    static func extract(_ archive: URL, entries: [ArchiveEntry], prefix: String, to root: URL, excluding: Set<String> = []) throws {
+    static func extract(_ archive: URL, entries: [ArchiveEntry], prefix: String, to root: URL, excluding: Set<String> = [], transfer: ImportTransfer? = nil) throws {
         let selected = entries.filter { !$0.directory && $0.name.hasPrefix(prefix) && !excluding.contains($0.name) }
             .map { ($0, String($0.name.dropFirst(prefix.count))) }
             .filter { installable($0.1) || managed($0.1) }
@@ -35,19 +35,29 @@ enum GameFiles {
             total += entry.size
         }
         try PackageImport.checkSpace(root, bytes: total)
+        let totalBytes = total
+        var done: UInt64 = 0
         for (entry, name) in selected {
             let destination = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try PackageImport.extract(archive, entry: entry, destination: destination, limit: 4 << 30)
+            let prior = done
+            let item: ImportTransfer? = transfer.map { report in { current, _ in report(prior + current, totalBytes) } }
+            try PackageImport.extract(archive, entry: entry, destination: destination, limit: 4 << 30, transfer: item)
+            done += entry.size
         }
     }
-    static func copyCompanions(from source: URL, to destination: URL, excluding: Set<String>) throws {
+    static func copyCompanions(from source: URL, to destination: URL, excluding: Set<String>, transfer: ImportTransfer? = nil) throws {
         let files = try SafeFiles.children(source).filter { !excluding.contains($0.1) && (installable($0.1) || managed($0.1)) }
-        try PackageImport.checkSpace(destination, bytes: files.reduce(UInt64(0)) { $0 + UInt64($1.2) })
-        for (file, name, _) in files {
+        let total = files.reduce(UInt64(0)) { $0 + UInt64($1.2) }
+        try PackageImport.checkSpace(destination, bytes: total)
+        var done: UInt64 = 0
+        for (file, name, size) in files {
             let target = destination.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: file, to: target)
+            let prior = done
+            let item: ImportTransfer? = transfer.map { report in { current, _ in report(prior + current, total) } }
+            try PackageImport.copyFile(file, to: target, bytes: UInt64(size), transfer: item)
+            done += UInt64(size)
         }
     }
     // Move only incoming files. Retain unrelated existing assets without making

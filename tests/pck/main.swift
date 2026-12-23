@@ -63,6 +63,26 @@ try optionalNative.write(to: nativeURL)
 let nativeInfo = try PCKInspector.inspect(nativeURL)
 precondition(nativeInfo.nativeFiles?.count == 2, "Native dependencies must be reported rather than silently ignored")
 
+do {
+    let config = Data("config_version=5\n[application]\nconfig/icon=\"res://icon.png\"\n".utf8)
+    let icon = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    let dataOffset = 112
+    var directory = u32(2)
+    for (name, offset, size) in [("project.godot", dataOffset, config.count), ("icon.png", dataOffset + config.count, icon.count)] {
+        let path = Data(name.utf8)
+        directory += u32(UInt32(path.count)) + path + u64(UInt64(offset)) + u64(UInt64(size)) + Data(repeating: 0, count: 20)
+    }
+    var header = Data("GDPC".utf8) + u32(4) + u32(4) + u32(7) + u32(2)
+    header += u32(0) + u64(0) + u64(UInt64(dataOffset + config.count + icon.count))
+    header += Data(repeating: 0, count: dataOffset - header.count)
+    let url = dir.appendingPathComponent("cover.pck")
+    try (header + config + icon + directory).write(to: url)
+    let info = try PCKInspector.inspect(url)
+    precondition(info.cover == PackCover(offset: UInt64(dataOffset + config.count), bytes: UInt64(icon.count)),
+                 "The unencrypted project icon is located during normal import inspection")
+    checks += 1
+}
+
 func compiledFixture(version: UInt32, major: UInt32 = 4) -> Data {
     let headerSize = major == 3 ? 84 : 96
     let files: [(String, Data)] = [

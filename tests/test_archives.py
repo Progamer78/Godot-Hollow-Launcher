@@ -70,6 +70,25 @@ class ArchiveTests(unittest.TestCase):
                 self.assertIsNone(z.testzip());self.assertEqual(z.read("slot/save.json"),source.read_bytes());self.assertTrue(z.getinfo("empty/").is_dir())
             self.assertEqual(self.call("list",archive).returncode,0)
 
+    def test_range_and_cancellation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = bytes(range(256)) * 4096
+            archive = root / "large.zip"
+            output = root / "streamed"
+            for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                with zipfile.ZipFile(archive, "w", compression=method) as zipped:
+                    zipped.writestr("game.exe", source)
+                start, end = 262139, 786433
+                result = self.call("range", archive, "game.exe", output, len(source), start, end)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_bytes(), source[start:end])
+                output.unlink()
+                result = self.call("cancel", archive, "game.exe", output, len(source))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"cancelled", result.stderr)
+                self.assertFalse(output.exists())
+
     def test_indexed_extraction_checks_entry_identity(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);archive=root/'many-assets.apk'

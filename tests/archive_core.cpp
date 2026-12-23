@@ -11,6 +11,11 @@ int main(int argc, char **argv) {
         ok = PlayerArchive::extract(argv[2], argv[3], argv[4], std::stoull(argv[5]), error);
     } else if (action == "extract_at" && argc == 8) {
         ok = PlayerArchive::extract(argv[2], argv[3], argv[4], std::stoull(argv[5]), error, std::stoull(argv[6]), std::stoull(argv[7]));
+    } else if (action == "range" && argc == 8) {
+        ok = PlayerArchive::extract(argv[2], argv[3], argv[4], std::stoull(argv[5]), error, UINT64_MAX, 0, {}, std::stoull(argv[6]), std::stoull(argv[7]));
+    } else if (action == "cancel" && argc == 6) {
+        ok = PlayerArchive::extract(argv[2], argv[3], argv[4], std::stoull(argv[5]), error, UINT64_MAX, 0,
+                [](uint64_t completed, uint64_t) { return completed < 256 * 1024; });
     } else if (action == "create" && argc % 2 == 1) {
         std::vector<std::string> files, names;
         for (int i = 3; i + 1 < argc; i += 2) { files.push_back(argv[i]); names.push_back(argv[i + 1]); }

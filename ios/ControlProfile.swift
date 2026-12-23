@@ -15,6 +15,8 @@ struct JoystickControl: Codable, Equatable, Identifiable {
     var right = "Right"
     var output: String?
     var axis: Int?
+    var sprintKey: String?
+    var doubleTapKey: String?
 
     func analog(dx: Double, dy: Double) -> (Double, Double) {
         guard dx.isFinite, dy.isFinite else { return (0, 0) }
@@ -39,6 +41,8 @@ struct JoystickControl: Codable, Equatable, Identifiable {
         down=String(down.trimmingCharacters(in:.whitespacesAndNewlines).prefix(32)); if down.isEmpty { down="Down" }
         left=String(left.trimmingCharacters(in:.whitespacesAndNewlines).prefix(32)); if left.isEmpty { left="Left" }
         right=String(right.trimmingCharacters(in:.whitespacesAndNewlines).prefix(32)); if right.isEmpty { right="Right" }
+        sprintKey = ControlKeys.sanitized(sprintKey)
+        doubleTapKey = ControlKeys.sanitized(doubleTapKey)
     }
 
     // Values are relative to the stick radius. A radial deadzone prevents
@@ -77,6 +81,10 @@ struct ControlButton: Codable, Identifiable, Equatable {
     var height: Double = 52
     var behavior: String?
     var combo: [String]?
+    var repeatHz: Double?
+    var doubleTapKey: String?
+    var wheelKeys: [String]?
+    var macro: [ControlMacroStep]?
 
     mutating func constrain() {
         x = x.isFinite ? min(1, max(0, x)) : 0.5
@@ -86,10 +94,25 @@ struct ControlButton: Codable, Identifiable, Equatable {
         label = String(label.prefix(24))
         key = String(key.prefix(32))
         if key.isEmpty { key = "Space" }
-        if !["toggle", "repeat"].contains(behavior ?? "") { behavior = nil }
+        if !["toggle", "repeat", "wheel", "macro"].contains(behavior ?? "") { behavior = nil }
+        if let rate = repeatHz { repeatHz = rate.isFinite ? min(30, max(5, rate)) : 8 }
+        doubleTapKey = ControlKeys.sanitized(doubleTapKey)
+        wheelKeys = wheelKeys.map {
+            var keys = Array($0.prefix(8)).map { ControlKeys.sanitized($0) ?? "None" }
+            while keys.count < 4 { keys.append("None") }
+            return keys
+        }
+        macro = macro.map { Array($0.prefix(8)).compactMap { step in
+            ControlKeys.sanitized(step.key).map { ControlMacroStep(key: $0, waitMS: min(2000, max(0, step.waitMS))) }
+        } }
         if let keys = combo { combo = Array(Set(keys.map { String($0.trimmingCharacters(in: .whitespaces).prefix(32)) }.filter { !$0.isEmpty })).sorted().prefix(4).map { $0 } }
         if HoldSpeedInput(rawValue: key) != nil { behavior = nil; combo = nil }
     }
+}
+
+struct ControlMacroStep: Codable, Equatable {
+    var key: String
+    var waitMS: Int
 }
 
 struct ControlProfile: Codable, Equatable {
@@ -105,6 +128,8 @@ struct ControlProfile: Codable, Equatable {
     var opacity: Double?
     var highContrast: Bool?
     var haptics: Bool?
+    var hapticStyle: String?
+    var effectiveHapticStyle: String { hapticStyle ?? (haptics == true ? "light" : "off") }
 
     static let presetNames = ["Platformer", "RPG - WASD", "Analog gamepad", "Visual novel", "Mouse / trackpad", "3D - WASD + camera", "3D - Analog + camera", "Touch / physical controller"]
     mutating func setMouseEnabled(_ enabled: Bool) {
@@ -193,6 +218,7 @@ struct ControlProfile: Codable, Equatable {
         controller?.constrain()
         gestures?.constrain()
         if let opacity = opacity { self.opacity = opacity.isFinite ? min(1, max(0.2, opacity)) : 0.7 }
+        if let hapticStyle, !["off", "light", "medium", "rigid"].contains(hapticStyle) { self.hapticStyle = nil }
     }
 }
 
@@ -248,6 +274,11 @@ struct MouseWheelMotion {
 }
 
 enum ControlKeys {
+    static func sanitized(_ input: String?) -> String? {
+        guard let input else { return nil }
+        let key = String(input.trimmingCharacters(in: .whitespacesAndNewlines).prefix(32))
+        return key.isEmpty || key == "None" || HoldSpeedInput(rawValue: key) != nil ? nil : key
+    }
     static let all: [String] = {
         var keys = ["Up", "Down", "Left", "Right", "Enter", "Escape", "Space", "Tab", "Shift", "Control", "Alt", "Meta", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown"]
         keys += (65...90).map { String(UnicodeScalar($0)!) }

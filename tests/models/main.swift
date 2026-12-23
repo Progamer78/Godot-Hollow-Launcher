@@ -185,7 +185,8 @@ do {
     require(restoredOldest.contains("55"), "Restoring the oldest automatic backup must stage it before retention prunes it")
     let link = gameSaves.appendingPathComponent("escape")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: archiveRoot)
-    do { _ = try vault.backup(gameID, label: "Must refuse symlink"); fatalError("Unsafe save links accepted") } catch {}
+    let partial = try vault.backup(gameID, label: "Skip symbolic links")
+    require(partial.omittedLinks == ["escape"], "Backing up regular files records and skips an external link")
     try FileManager.default.removeItem(at: link)
     let project = archiveRoot.appendingPathComponent("project.godot")
     try Data("config_version=4\n".utf8).write(to: project)
@@ -742,10 +743,25 @@ do {
     require(listed.count == 3 && listed.first { $0.name == "slot.sav" }?.editable == false && listed.first { $0.name == "linked-save" }?.link == true, "Save browser lists binary files and links without pretending the folder is empty")
     let preview = try vault.preview(identity, name: "state.json")
     require(preview.contains("value"), "A separate link does not prevent reading a safe text file")
-    do { _ = try vault.backup(identity, label: "Manual"); fatalError("Save link was followed") }
-    catch { require(error.localizedDescription.contains("linked-save"), "Backup errors identify the offending file") }
-    do { _ = try vault.automaticBackup(identity, event: "tools"); fatalError("Tools backup followed a save link") }
-    catch { require(error.localizedDescription.contains("linked-save"), "Game Tools receives the same specific save-path failure") }
+    let slots = folder.appendingPathComponent("saves")
+    try FileManager.default.createDirectory(at: slots, withIntermediateDirectories: true)
+    let largeSave = "{\"settings\":\"\(String(repeating: "x", count: 890_000))\",\"value\":1}"
+    try Data(largeSave.utf8).write(to: slots.appendingPathComponent("save_12.json"))
+    let mixed = try vault.browse(identity)
+    require(mixed.first { $0.name == "saves/save_12.json" }?.editable == true, "A nested 890 KB save next to UUID-style links is visible and editable")
+    let partial = try vault.backup(identity, label: "Manual")
+    let archived = try vault.preview(identity, snapshot: partial, name: "saves/save_12.json")
+    require(partial.omittedLinks == ["linked-save"] && archived == largeSave, "Partial backup preserves the nested save and skips the link")
+    let newSave = largeSave.replacingOccurrences(of: "\"value\":1", with: "\"value\":2")
+    try vault.edit(identity, name: "saves/save_12.json", original: largeSave, text: newSave)
+    let afterEdit = try vault.preview(identity, name: "saves/save_12.json")
+    require(afterEdit == newSave, "A regular nested slot can be edited without removing links")
+    let automatic = try vault.automaticBackup(identity, event: "tools")
+    require(automatic?.omittedLinks == ["linked-save"], "Tools backup records skipped links")
+    do { try vault.restore(identity, snapshot: snapshot); fatalError("Restore removed a live link") }
+    catch { require(error.localizedDescription.contains("linked-save"), "Whole-folder restore protects unresolved links") }
+    do { try vault.restore(identity, snapshot: partial); fatalError("Partial snapshot replaced the save tree") }
+    catch { require(error.localizedDescription.contains("skipped"), "Partial backup is available for browsing only") }
     var toolsPolicy = vault.policy(identity); toolsPolicy.beforeTools = false; vault.setPolicy(identity, toolsPolicy)
     let toolsBackup = try vault.automaticBackup(identity, event: "tools")
     require(toolsBackup == nil && vault.policy(identity).beforeLaunch, "Disabling the optional Tools backup leaves launch protection enabled")
@@ -806,6 +822,45 @@ do {
             "Keeping a previous version pairs its unchanged pack with an independent copy of the save")
 }
 print("Public release: structured JSON, complete save browser, safe cache links, setup presets and offload/reinstall recovery passed")
+
+do {
+    func revision(_ parents: [UUID]) -> SaveSyncRevision {
+        SaveSyncRevision(id: UUID(), parents: parents, fingerprint: String(repeating: "1", count: 64), created: Date(), archiveBytes: 10)
+    }
+    let base = revision([]), one = revision([]), two = revision([])
+    let left = revision([base.id, one.id]), right = revision([base.id, two.id])
+    var history = Dictionary(uniqueKeysWithValues: [base, one, two, left, right].map { ($0.id, $0) })
+    require(Set(SaveSyncRevision.heads(history).map(\.id)) == [left.id, right.id], "Offline save edits produce two heads")
+    let resolved = revision([left.id, right.id])
+    history[resolved.id] = resolved
+    require(SaveSyncRevision.heads(history).map(\.id) == [resolved.id], "A confirmed resolution joins both histories")
+    require(resolved.descends(from: base.id, revisions: history), "Only descendants of the local baseline may be pulled automatically")
+    let stage = temporary.appendingPathComponent("SaveSyncModel")
+    let vault = SaveVault(root: stage.appendingPathComponent("Backups"), saves: stage.appendingPathComponent("Saves"))
+    let source = UUID(), target = UUID()
+    for id in [source, target] {
+        try FileManager.default.createDirectory(at: vault.saves.appendingPathComponent(id.uuidString), withIntermediateDirectories: true)
+    }
+    let sourceFile = vault.saves.appendingPathComponent(source.uuidString).appendingPathComponent("save.json")
+    let targetFile = vault.saves.appendingPathComponent(target.uuidString).appendingPathComponent("save.json")
+    try Data("{\"level\":6}".utf8).write(to: sourceFile)
+    try Data("{\"level\":4}".utf8).write(to: targetFile)
+    let limit: UInt64 = 16 << 20
+    guard let published = try vault.syncFingerprint(source, limit: limit),
+          let prior = try vault.syncFingerprint(target, limit: limit) else { fatalError("Missing sync fingerprint") }
+    let archive = stage.appendingPathComponent("transfer.zip")
+    try vault.makeSyncArchive(source, archive: archive, expected: published, limit: limit)
+    do {
+        try vault.importSyncedArchive(target, source: archive, expectedLocal: published, expectedRemote: published, limit: limit)
+        fatalError("A stale sync overwrote the local save")
+    } catch {}
+    let unchanged = try vault.syncFingerprint(target, limit: limit)
+    require(unchanged == prior, "A conflicted sync leaves local progress as it was")
+    try vault.importSyncedArchive(target, source: archive, expectedLocal: prior, expectedRemote: published, limit: limit)
+    let updated = try vault.syncFingerprint(target, limit: limit)
+    let backups = try vault.snapshots(target)
+    require(updated == published && !backups.isEmpty, "A successful pull preserves a local backup")
+}
 
 do {
     var source = Game(id: UUID(), name: "Portable source", pack: pack)

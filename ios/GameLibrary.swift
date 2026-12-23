@@ -29,6 +29,23 @@ struct Game: Codable, Identifiable {
     var frameLimit: Int?
     var savedCheats: [SavedCheat]?
     var displayInset: Double?
+    var separateOrientationControls: Bool?
+    var controlLayouts: [String: ControlProfile]?
+    var audioPercent: Double?
+    var mixAudio: Bool?
+    var batterySaver: Bool?
+    var batteryScale3D: Bool?
+    var pressureWarning: Bool?
+    var speedPill: Bool?
+    var scale3D: Double?
+    var upscaler: Int?
+    var frameSpikeHUD: Bool?
+    var rendererSamples: [String: Double]?
+    var lastRendererSample: String?
+    var ignorePackPathCase: Bool?
+    var coverRevision: UUID?
+    var shaderCacheClearedAt: Date?
+    var shaderCacheLocked: Bool?
     var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "Untitled game" : trimmed
@@ -38,8 +55,41 @@ struct Game: Codable, Identifiable {
         return ["portrait", "landscape"].contains(value) ? value : "automatic"
     }
 
+    func rendererSuggestion(lastLaunchStatus: String?) -> (renderer: String, reason: String)? {
+        guard pack.major == 4 else { return nil }
+        let active = renderer == "project" ? lastRendererSample : renderer
+        let samples = rendererSamples ?? [:]
+        if let mobile = samples["mobile"], let compatibility = samples["gl_compatibility"],
+           mobile.isFinite, compatibility.isFinite, abs(mobile - compatibility) >= 5 {
+            let better = mobile > compatibility ? "mobile" : "gl_compatibility"
+            if better != active {
+                return (better, String(format: "Recent sessions averaged %.0f FPS on %@ and %.0f FPS on the other renderer.",
+                                       max(mobile, compatibility), better == "mobile" ? "Mobile" : "OpenGL", min(mobile, compatibility)))
+            }
+        }
+        if active != "gl_compatibility", renderer != "gl_compatibility",
+           let status = lastLaunchStatus, ["starting", "failed"].contains(status) {
+            return ("gl_compatibility", "The last launch did not reach the game. OpenGL may help with rendering or driver errors.")
+        }
+        if let active, let fps = samples[active], (1..<27).contains(fps) {
+            let alternative = active == "mobile" ? "gl_compatibility" : "mobile"
+            if samples[alternative] == nil {
+                return (alternative, String(format: "The last uncapped session averaged %.0f FPS. Try the other renderer to compare.", fps))
+            }
+        }
+        return nil
+    }
+
     var controls: ControlProfile {
         var profile = controlProfile ?? .legacy(directions: directionKeys, extras: extraKeys)
+        profile.constrain()
+        return profile
+    }
+    func controls(layout: String?, portrait: Bool) -> ControlProfile {
+        let name = layout ?? "Default"
+        let orientation = portrait ? "portrait" : "landscape"
+        var profile = (separateOrientationControls == true ? controlLayouts?[name + "." + orientation] : nil)
+            ?? controlLayouts?[name] ?? controls
         profile.constrain()
         return profile
     }
@@ -72,13 +122,23 @@ enum RuntimeSelection {
 }
 
 final class GameLibrary: ObservableObject {
+    private final class ImportCancellationFlag {
+        private let lock = NSLock()
+        private var stopped = false
+        func stop() { lock.lock(); stopped = true; lock.unlock() }
+        var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    }
     @Published private(set) var games: [Game] = []
     @Published var error: String?
     @Published var notice: String?
     @Published var importing = false
     @Published private(set) var importStatus = ""
+    @Published private(set) var importFraction: Double?
+    @Published private(set) var stoppingImport = false
     @Published private(set) var pendingImport: ImportCandidate?
     private var manifestUsable = true
+    private var importCancellation: ImportCancellationFlag?
+    var canCancelGameImport: Bool { importCancellation != nil && !stoppingImport }
     private let files = FileManager.default
     let root: URL
     let saves: URL
@@ -151,11 +211,19 @@ final class GameLibrary: ObservableObject {
     }
 
     @discardableResult
-    func saveControls(_ profile: ControlProfile, visible: Bool, for id: UUID) -> Bool {
+    func saveControls(_ profile: ControlProfile, visible: Bool, for id: UUID, layout: String? = nil, portrait: Bool? = nil) -> Bool {
         guard var game = games.first(where: { $0.id == id }) else { error = "Game no longer exists in the library."; return false }
         var checked = profile
         checked.constrain()
-        game.controlProfile = checked
+        let orientation = portrait.flatMap { game.separateOrientationControls == true ? ($0 ? ".portrait" : ".landscape") : nil }
+        if layout != nil || orientation != nil {
+            let name = (layout ?? "Default") + (orientation ?? "")
+            var layouts = game.controlLayouts ?? [:]
+            layouts[name] = checked
+            game.controlLayouts = layouts
+        } else {
+            game.controlProfile = checked
+        }
         game.showControls = visible
         do { try persist(games.map { $0.id == id ? game : $0 }); return true }
         catch { self.error = "Could not save controls: \(error.localizedDescription)"; return false }
@@ -234,6 +302,8 @@ final class GameLibrary: ObservableObject {
         guard !importing, pendingImport == nil else { return }
         guard manifestUsable else { error = "The library manifest needs recovery before importing."; return }
         importing = true
+        let cancellation = ImportCancellationFlag()
+        importCancellation = cancellation
         importStatus = "Opening game files…"
         let staging = root.appendingPathComponent("import-\(UUID().uuidString).pck")
         DispatchQueue.global(qos: .userInitiated).async {
@@ -254,12 +324,39 @@ final class GameLibrary: ObservableObject {
                 var prepared: PreparedGame?
                 var selectedPack = source.lastPathComponent
                 let storedKey = try existing.flatMap { try self.scriptKey($0) }
-                let progress: (String) -> Void = { message in DispatchQueue.main.async { self.importStatus = message } }
+                var stageLabel = "Copying game files"
+                var stageStarted = ProcessInfo.processInfo.systemUptime
+                var lastProgress = -Double.infinity
+                let progress: (String) -> Void = { message in
+                    stageLabel = message.replacingOccurrences(of: "…", with: "")
+                    stageStarted = ProcessInfo.processInfo.systemUptime
+                    lastProgress = -.infinity
+                    DispatchQueue.main.async {
+                        if !cancellation.isStopped { self.importStatus = message; self.importFraction = nil }
+                    }
+                }
+                let transfer: (UInt64, UInt64) -> Bool = { completed, total in
+                    guard !cancellation.isStopped else { return false }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if total > 0 && (now - lastProgress >= 0.25 || completed == total) {
+                        lastProgress = now
+                        let rate = Double(completed) / max(0.25, now - stageStarted) / 1_000_000
+                        let message = completed > 0 ? stageLabel + String(format: " · %.1f MB/s", rate) : stageLabel
+                        DispatchQueue.main.async {
+                            if !cancellation.isStopped {
+                                self.importFraction = Double(completed) / Double(total)
+                                self.importStatus = message
+                            }
+                        }
+                    }
+                    return true
+                }
                 NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordinationError) { readable in
                     do {
                         let values = try readable.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
                         guard (values.isRegularFile == true || values.isDirectory == true), values.isSymbolicLink != true else { throw PackError.invalid("The selected item is not a regular file.") }
-                        note = try PackageImport.prepare(readable, destination: staging, engineHint: engineHint, progress: progress, selected: { selectedPack = $0 })
+                        note = try PackageImport.prepare(readable, destination: staging, engineHint: engineHint, progress: progress, selected: { selectedPack = $0 }, transfer: transfer, preferLowStorage: UserDefaults.standard.bool(forKey: "hollowLowStorageImport"))
+                        if cancellation.isStopped { return }
                         if companion == nil && source.pathExtension.lowercased() != "exe" {
                             prepared = try PackageImport.inspectPrepared(staging, source: readable, note: note, existingKey: storedKey, progress: progress)
                         }
@@ -294,7 +391,16 @@ final class GameLibrary: ObservableObject {
                 return (imported.pack, imported.note, imported.key, receipt)
             }
             DispatchQueue.main.async {
-                defer { self.importing = false; self.importStatus = "" }
+                defer {
+                    self.importing = false; self.importStatus = ""; self.importFraction = nil
+                    self.importCancellation = nil; self.stoppingImport = false
+                }
+                if cancellation.isStopped {
+                    try? self.files.removeItem(at: staging)
+                    try? self.files.removeItem(at: PackageImport.stubURL(for: staging))
+                    try? self.files.removeItem(at: GameFiles.staging(for: staging))
+                    return
+                }
                 do {
                     let (info, note, key, receipt) = try result.get()
                     if let game = existing {
@@ -306,6 +412,13 @@ final class GameLibrary: ObservableObject {
                 } catch { try? self.files.removeItem(at: staging); try? self.files.removeItem(at: GameFiles.staging(for: staging)); self.error = "Import failed: \(error.localizedDescription)" }
             }
         }
+    }
+
+    func stopImportTransfer() {
+        guard let importCancellation else { return }
+        importCancellation.stop()
+        stoppingImport = true
+        importStatus = "Cancelling import…"
     }
 
     private func install(staging: URL, info: PackInfo, note: String?, name: String, existing: Game?, key: Data?, receipt: ImportReceipt?, retained: Game? = nil) throws {
@@ -432,7 +545,11 @@ final class GameLibrary: ObservableObject {
         checked.pack = info
         if let reason = RuntimeSelection.problem(for: checked) { throw PackError.invalid(reason) }
         try files.createDirectory(at: gameFilesURL(game), withIntermediateDirectories: true)
-        try files.createDirectory(at: saveURL(game), withIntermediateDirectories: true)
+        let saveFolder = saveURL(game)
+        guard (try? files.destinationOfSymbolicLink(atPath: saveFolder.path)) == nil else {
+            throw PackError.invalid("The game's save folder is a symbolic link. Choose a regular save folder.")
+        }
+        try files.createDirectory(at: saveFolder, withIntermediateDirectories: true)
         if backupBeforeLaunch {
             do { _ = try vault.automaticBackup(game.id, event: "launch") }
             catch { throw LaunchPreparationError.backup(error.localizedDescription) }
@@ -456,10 +573,10 @@ final class GameLibrary: ObservableObject {
             let entries = try vault.browse(game.id)
             let links = entries.filter { $0.link }
             checks.append(GameFileCheck(title: "Saved files", status: links.isEmpty ? "pass" : "warning", detail: "\(entries.filter { !$0.link }.count) regular files; \(links.count) links. Binary formats are retained even when they cannot be edited."))
-            if !links.isEmpty { checks.append(GameFileCheck(title: "Save links", status: "warning", detail: "Not followed: " + links.prefix(8).map(\.name).joined(separator: ", ") + ". Strict backups may refuse these entries.")) }
+            if !links.isEmpty { checks.append(GameFileCheck(title: "Save links", status: "warning", detail: "Backups skip these links: " + links.prefix(8).map(\.name).joined(separator: ", ") + ". Whole-folder restore protects linked entries.")) }
         } catch { checks.append(GameFileCheck(title: "Save folder access", status: "warning", detail: error.localizedDescription)) }
         if vault.policy(game.id).beforeLaunch {
-            do { _ = try SafeFiles.children(saveURL(game), excluding: SaveVault.excluded); checks.append(GameFileCheck(title: "Pre-launch backup paths", status: "pass", detail: "The save paths passed the copy-safety check. Free space and byte budget are checked again when creating the backup.")) }
+            do { _ = try SafeFiles.children(saveURL(game), excluding: SaveVault.excluded, skipLink: { _ in }); checks.append(GameFileCheck(title: "Pre-launch backup paths", status: "pass", detail: "Regular save files can be backed up. Free space and byte budget are checked when creating the backup.")) }
             catch { checks.append(GameFileCheck(title: "Pre-launch backup paths", status: "warning", detail: error.localizedDescription + " Launching once without this optional backup remains available.")) }
         } else { checks.append(GameFileCheck(title: "Pre-launch backup", status: "info", detail: "Disabled in this game's backup preferences. Manual backups remain available.")) }
         checks.append(GameFileCheck(title: "Companion assets", status: "info", detail: "Hollow preserves folders supplied with the game, but cannot infer every external asset the game's code may request. Import the complete download and use Game Files for extra assets."))
@@ -538,6 +655,7 @@ final class GameLibrary: ObservableObject {
         guard var game = games.first(where: { $0.id == id }) else { return }
         game.lastPlayed = Date(); game.playedSeconds = (game.playedSeconds ?? 0) + max(0, seconds)
         if let launchSettings = launchSettings { game.lastWorkingLaunch = launchSettings }
+        if launchSettings != nil { game.shaderCacheClearedAt = nil }
         update(game)
     }
 }

@@ -15,6 +15,8 @@ struct GameSession: Identifiable {
     let controller: UIViewController
     let game: Game
     let aspectRatio: Double
+    let safeLaunch: Bool
+    var shaderWarmup = false
 }
 
 struct PlayerRoot: View {
@@ -34,10 +36,17 @@ struct PlayerRoot: View {
     @State private var controllerTarget: Game?
     @State private var showingHelp = false
     @State private var quickSetupGame: Game?
+    @State private var coverPhotoGame: Game?
+    @State private var coverFileGame: Game?
+    @State private var pickingCoverFile = false
     @State private var backupRetryGame: Game?
     @State private var backupRetryMessage = ""
     @State private var backupRetryClean = false
     @State private var showingBackupRetry = false
+    @State private var syncRetry: Game?
+    @State private var syncRetryMessage = ""
+    @State private var showingSyncRetry = false
+    @State private var reviewingSync: Game?
     @State private var showingGettingStarted = false
     @AppStorage("hollowOnboardingComplete") private var onboardingComplete = false
     @State private var confirmDeletion = false
@@ -66,6 +75,38 @@ struct PlayerRoot: View {
         }
         .sheet(isPresented: $showingHelp) { HollowHelp() }
         .sheet(item: $quickSetupGame) { game in QuickGameSetup(game: game) }
+        .sheet(item: $reviewingSync) { game in SaveSyncPanel(game: game, vault: library.vault) }
+        .confirmationDialog("Save sync needs attention", isPresented: $showingSyncRetry, titleVisibility: .visible) {
+            Button("Review Save Sync") { reviewingSync = syncRetry; syncRetry = nil }
+            Button("Play With Local Saves") {
+                if let game = syncRetry { syncRetry = nil; play(game, skipSync: true) }
+            }
+            Button("Cancel", role: .cancel) { syncRetry = nil }
+        } message: { Text(syncRetryMessage) }
+        .sheet(item: $coverPhotoGame) { game in
+            CoverPhotoPicker { data in
+                coverPhotoGame = nil
+                if let data { saveCover(data, for: game) }
+            }
+        }
+        .background(Color.clear.fileImporter(isPresented: $pickingCoverFile, allowedContentTypes: [.image]) { result in
+            guard let game = coverFileGame else { return }
+            coverFileGame = nil
+            switch result {
+            case .success(let url):
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                    guard values.isRegularFile == true, values.isSymbolicLink != true, (values.fileSize ?? .max) <= 24 * 1024 * 1024 else {
+                        throw PackError.invalid("Choose a regular image file up to 24 MB.")
+                    }
+                    saveCover(try Data(contentsOf: url), for: game)
+                } catch { library.error = error.localizedDescription }
+            case .failure(let error):
+                if !ImportCancellation.contains(error) { library.error = error.localizedDescription }
+            }
+        })
         .sheet(isPresented: $showingGettingStarted, onDismiss: { onboardingComplete = true }) { HollowGettingStarted() }
         .onAppear { if !onboardingComplete && library.games.isEmpty { showingGettingStarted = true } }
         .confirmationDialog(pendingDeletion.count == 1 ? "Delete \(pendingDeletion.first?.displayName ?? "game")?" : "Delete these games?", isPresented: $confirmDeletion, titleVisibility: .visible) {
@@ -230,10 +271,16 @@ struct PlayerRoot: View {
             .overlay(alignment: .bottom) {
                 if busy {
                     HStack(spacing: 12) {
-                        ProgressView()
                         VStack(alignment: .leading, spacing: 3) {
                             Text(starting ? "Preparing your game…" : library.importStatus).font(.subheadline.bold())
-                            Text("Large games can take a few minutes. Keep Hollow open.").font(.caption).foregroundColor(.secondary)
+                            if let fraction = library.importFraction {
+                                ProgressView(value: fraction)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
+                        }
+                        if library.importing && !starting {
+                            Button("Cancel", action: library.stopImportTransfer).disabled(!library.canCancelGameImport)
                         }
                     }.padding().frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial).cornerRadius(16).padding()
                         .accessibilityElement(children: .combine)
@@ -262,6 +309,22 @@ struct PlayerRoot: View {
                 if game.isOffloaded { Text("Game data was removed to free space. Reinstall the original game here to keep using the same saves, controls and pins.").font(.caption) }
             }
             Section(header: Text("Your game")) {
+                Menu {
+                    Button("Choose from Photos…") { coverPhotoGame = game }
+                    Button("Choose from Files…") { coverFileGame = game; pickingCoverFile = true }
+                    if FileManager.default.fileExists(atPath: GameCover.custom(library.directory(game.id)).path) {
+                        Button("Use Game Icon", role: .destructive) {
+                            let file = GameCover.custom(library.directory(game.id))
+                            do {
+                                try FileManager.default.removeItem(at: file)
+                                GameCover.cache.removeObject(forKey: file.path as NSString)
+                                var updated = library.games.first { $0.id == game.id } ?? game
+                                updated.coverRevision = UUID()
+                                library.update(updated)
+                            } catch { library.error = error.localizedDescription }
+                        }
+                    }
+                } label: { Label("Cover Art", systemImage: "photo") }
                 TextField("Name", text: field(game, \.name)).accessibilityLabel("Game name")
                 Toggle("Favorite", isOn: Binding(get: { game.favorite == true }, set: { value in var copy = game; copy.favorite = value; library.update(copy) }))
                 TextField("Collection", text: Binding(get: { game.collection ?? "" }, set: { value in var copy = game; copy.collection = String(value.prefix(60)); library.update(copy) }))
@@ -318,6 +381,16 @@ struct PlayerRoot: View {
                     play(safe, clean: true)
                 }.disabled(starting || library.importing || game.isOffloaded || RuntimeSelection.problem(for: game) != nil)
                 Text("Safe Launch uses OpenGL, a 30 FPS cap and the original companion files, with virtual controls and controller remapping disabled for the session.").font(.caption)
+                if game.pack.major == 4 && !game.isOffloaded {
+                    ShaderCacheControls(game: game).disabled(busy)
+                    if game.renderer == "mobile" {
+                        Button { play(game, shaderWarmup: true) } label: { Label("Warm Shader Cache", systemImage: "flame") }
+                            .disabled(busy || RuntimeSelection.problem(for: game) != nil)
+                        Text("Play the scenes you want to warm. The HUD shows graphics pipeline activity during this session.").font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                ExtensionDiagnosticRow(log: library.saveURL(game).appendingPathComponent("player.log"),
+                                       nativeDescriptors: game.pack.nativeFiles ?? [], engine: game.pack.major)
             }
             Section(header: Text("Saves & support")) {
                 NavigationLink("Game Files & Companion Folders", destination: HollowDestination { GameFilesManager(game: game) })
@@ -350,7 +423,13 @@ struct PlayerRoot: View {
                 Slider(value: profileField(game, \.opacity, fallback: 0.85), in: 0.2...1).accessibilityLabel("Control opacity")
                 Text("Control opacity: \(Int((game.controls.opacity ?? 0.85) * 100))%").font(.caption)
                 Toggle("High contrast borders", isOn: profileField(game, \.highContrast, fallback: false))
-                Toggle("Button haptics", isOn: profileField(game, \.haptics, fallback: false))
+                Picker("Touch haptics", selection: profileField(game, \.hapticStyle, fallback: game.controls.effectiveHapticStyle)) {
+                    Text("Off").tag("off")
+                    Text("Light").tag("light")
+                    Text("Medium").tag("medium")
+                    Text("Rigid").tag("rigid")
+                }
+                Toggle("Separate portrait and landscape layouts", isOn: gameOption(game, \.separateOrientationControls, default: false))
             }
             Section(header: Text("Launch settings")) {
                 Picker("Runtime override", selection: field(game, \.runtime)) {
@@ -366,6 +445,34 @@ struct PlayerRoot: View {
                     } else {
                         Text("Mobile / Metal").tag("mobile")
                         Text("Compatibility / OpenGL").tag("gl_compatibility")
+                    }
+                }
+                if let suggestion = game.rendererSuggestion(lastLaunchStatus: library.previousLaunch(game)?.status) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Renderer suggestion", systemImage: "speedometer").font(.subheadline.weight(.semibold))
+                        Text(suggestion.reason).font(.caption).foregroundColor(.secondary)
+                        Button(suggestion.renderer == "mobile" ? "Switch to Mobile" : "Switch to OpenGL") {
+                            var updated = library.games.first { $0.id == game.id } ?? game
+                            updated.renderer = suggestion.renderer
+                            library.update(updated)
+                        }.buttonStyle(.bordered).tint(HollowStyle.brand)
+                    }.padding(.vertical, 4)
+                }
+                if game.pack.major == 4 {
+                    Toggle("Match asset paths ignoring case on a miss", isOn: gameOption(game, \.ignorePackPathCase, default: false))
+                    let scaling = gameOption(game, \.scale3D, default: 1)
+                    Toggle("Override 3D resolution", isOn: Binding(get: { game.scale3D != nil }, set: { enabled in
+                        var update = library.games.first { $0.id == game.id } ?? game
+                        update.scale3D = enabled ? 0.85 : nil
+                        library.update(update)
+                    }))
+                    if game.scale3D != nil {
+                        Slider(value: scaling, in: 0.5...1, step: 0.05).accessibilityLabel("3D resolution scale")
+                        Text("3D resolution \(Int(scaling.wrappedValue * 100))%").font(.caption)
+                        Picker("Upscaling", selection: gameOption(game, \.upscaler, default: 0)) {
+                            Text("Bilinear").tag(0)
+                            Text("MetalFX Spatial (Mobile)").tag(3)
+                        }
                     }
                 }
                 Picker("Frame cap", selection: Binding(get: { game.frameLimit ?? 0 }, set: { value in var copy = game; copy.frameLimit = value; library.update(copy) })) {
@@ -385,6 +492,26 @@ struct PlayerRoot: View {
                     Text("Landscape").tag("landscape")
                 }
                 Text("Portrait fits the complete game without cropping. Controls can use the space around the game.").font(.caption)
+            }
+            Section(header: Text("During Play")) {
+                Slider(value: gameOption(game, \.audioPercent, default: 100), in: 0...100, step: 5).accessibilityLabel("Game volume")
+                Text("Game volume \(Int(game.audioPercent ?? 100))%").font(.caption)
+                Picker("Other apps’ audio", selection: Binding(get: { game.mixAudio.map { $0 ? "mix" : "exclusive" } ?? "default" }, set: { mode in
+                    var update = library.games.first { $0.id == game.id } ?? game
+                    update.mixAudio = mode == "default" ? nil : mode == "mix"
+                    library.update(update)
+                })) {
+                    Text("Game default").tag("default")
+                    Text("Mix with other apps").tag("mix")
+                    Text("Exclusive").tag("exclusive")
+                }
+                Toggle("Battery saver in Low Power Mode or high heat", isOn: gameOption(game, \.batterySaver, default: false))
+                if game.pack.major == 4 && game.batterySaver == true {
+                    Toggle("Reduce 3D resolution in Battery Saver", isOn: gameOption(game, \.batteryScale3D, default: false))
+                }
+                Toggle("Show memory warnings", isOn: gameOption(game, \.pressureWarning, default: false))
+                Toggle("Floating speed control", isOn: gameOption(game, \.speedPill, default: false))
+                if game.pack.major == 4 { Toggle("Show frame spikes and graphics pipeline activity", isOn: gameOption(game, \.frameSpikeHUD, default: false)) }
             }
             Section(header: Text("Controls & Diagnostics")) {
                 Toggle("Virtual controls", isOn: field(game, \.showControls))
@@ -419,12 +546,43 @@ struct PlayerRoot: View {
             profile[keyPath: path] = value; _ = library.saveControls(profile, visible: (library.games.first { $0.id == game.id } ?? game).showControls, for: game.id)
         })
     }
+    private func gameOption<Value>(_ game: Game, _ path: WritableKeyPath<Game, Value?>, default fallback: Value) -> Binding<Value> {
+        Binding(get: { (library.games.first { $0.id == game.id } ?? game)[keyPath: path] ?? fallback }, set: { value in
+            var updated = library.games.first { $0.id == game.id } ?? game
+            updated[keyPath: path] = value
+            library.update(updated)
+        })
+    }
+    private func saveCover(_ data: Data, for game: Game) {
+        guard !library.readOnly else { return }
+        let directory = library.directory(game.id)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try GameCover.write(data, directory: directory) }
+            DispatchQueue.main.async {
+                do {
+                    try result.get()
+                    guard var updated = library.games.first(where: { $0.id == game.id }) else { return }
+                    updated.coverRevision = UUID()
+                    library.update(updated)
+                } catch { library.error = error.localizedDescription }
+            }
+        }
+    }
 
-    private func play(_ game: Game, skipBackup: Bool = false, clean: Bool = false) {
+    private func play(_ game: Game, skipBackup: Bool = false, clean: Bool = false, skipSync: Bool = false, shaderWarmup: Bool = false) {
         guard !busy, !library.readOnly else { return }
         starting = true
         // Validate the directory off the UI thread before starting Godot on main.
         DispatchQueue.global(qos: .userInitiated).async {
+            if !clean, !skipSync, !skipBackup, let issue = SaveSync.beforePlay(game.id, vault: library.vault) {
+                DispatchQueue.main.async {
+                    starting = false
+                    syncRetry = game
+                    syncRetryMessage = issue
+                    showingSyncRetry = true
+                }
+                return
+            }
             let result = Result {
                 let info = try library.prepare(game, backupBeforeLaunch: !skipBackup)
                 let content = try GameMods.launchFolder(for: game, library: library, clean: clean)
@@ -437,12 +595,13 @@ struct PlayerRoot: View {
                     library.journal(game, status: "starting")
                     guard PlayerRuntime.configureScriptKey(try library.scriptKey(game)) else { throw PackError.invalid("Close the app from the app switcher and reopen it before retrying a launch or starting another game.") }
                     PlayerRuntime.configureController(game.controls.controller?.enabled == true)
+                    setenv("HOLLOW_IGNORE_PACK_PATH_CASE", game.ignorePackPathCase == true && info.major == 4 ? "1" : "0", 1)
                     let started: UIViewController? = try PlayerRuntime.startPack(
                         library.packURL(game).path, savePath: library.saveURL(game).path, contentPath: content.path,
                         offlineSteam: info.steamStartup == true, legacyGDScript: info.major == 4 && info.minor <= 1,
                         renderer: game.renderer, engineMajor: Int(info.major), orientation: game.displayOrientation)
                     guard let controller = started else { throw PackError.invalid("The runtime did not create a game view.") }
-                    session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio())
+                    session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio(), safeLaunch: clean, shaderWarmup: shaderWarmup)
                 } catch let failure as LaunchPreparationError {
                     backupRetryMessage = failure.localizedDescription; backupRetryGame = game; backupRetryClean = clean; showingBackupRetry = true
                 } catch { library.journal(game, status: "failed"); library.error = error.localizedDescription }

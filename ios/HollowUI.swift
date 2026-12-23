@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import ImageIO
+import PhotosUI
 
 enum HollowStyle {
     static let brand = Color(red: 0.08, green: 0.43, blue: 0.38)
@@ -35,10 +37,14 @@ struct HollowWelcome: View {
 
 struct HollowGameRow: View {
     let game: Game
+    @EnvironmentObject private var library: GameLibrary
+    @State private var cover: UIImage?
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: game.pack.major == 3 ? "sparkles" : "gamecontroller.fill")
-                .font(.title2).foregroundColor(HollowStyle.accent)
+            Group {
+                if let cover { Image(uiImage: cover).resizable().scaledToFill() }
+                else { Image(systemName: game.pack.major == 3 ? "sparkles" : "gamecontroller.fill").font(.title2).foregroundColor(HollowStyle.accent) }
+            }
                 .frame(width: 50, height: 58).background(HollowStyle.accent.opacity(0.10)).cornerRadius(14)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 5) {
@@ -51,6 +57,91 @@ struct HollowGameRow: View {
                     .font(.caption).foregroundColor(.secondary)
             }.padding(.vertical, 6)
         }.accessibilityElement(children: .combine)
+         .task(id: (game.coverRevision ?? game.installRevision)) {
+             let directory = library.directory(game.id), save = library.saveURL(game)
+             let pack = library.packURL(game), cover = game.pack.cover, revision = game.installRevision
+             let image = await Task.detached(priority: .utility) { GameCover.preview(directory: directory, saves: save, pack: pack, cover: cover, revision: revision) }.value
+             if !Task.isCancelled { cover = image }
+         }
+    }
+}
+
+enum GameCover {
+    static let cache = NSCache<NSString, UIImage>()
+    static func custom(_ directory: URL) -> URL { directory.appendingPathComponent("cover.jpg") }
+    static func preview(directory: URL, saves: URL, pack: URL, cover: PackCover?, revision: UUID?) -> UIImage? {
+        cache.countLimit = 48
+        for url in [custom(directory), saves.appendingPathComponent(".hollow-cover.png")] {
+            let key = url.path as NSString
+            if let image = cache.object(forKey: key) { return image }
+            guard let metadata = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey]),
+                  metadata.isSymbolicLink != true, metadata.isRegularFile == true, (metadata.fileSize ?? .max) <= 24 * 1024 * 1024,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil), let image = thumbnail(source, maxSize: 180) else { continue }
+            cache.setObject(image, forKey: key)
+            return image
+        }
+        if let cover, cover.bytes > 0, cover.bytes <= 6 << 20 {
+            let key = (pack.path + (revision?.uuidString ?? "")) as NSString
+            if let image = cache.object(forKey: key) { return image }
+            guard let metadata = try? pack.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  metadata.isRegularFile == true, metadata.isSymbolicLink != true, let size = metadata.fileSize, size >= 0,
+                  cover.offset <= UInt64(size), cover.bytes <= UInt64(size) - cover.offset,
+                  let input = try? FileHandle(forReadingFrom: pack) else { return nil }
+            defer { try? input.close() }
+            do {
+                try input.seek(toOffset: cover.offset)
+                guard let data = try input.read(upToCount: Int(cover.bytes)),
+                      let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      let image = thumbnail(source, maxSize: 180) else { return nil }
+                cache.setObject(image, forKey: key)
+                return image
+            } catch { return nil }
+        }
+        return nil
+    }
+    static func write(_ data: Data, directory: URL) throws {
+        guard data.count <= 24 * 1024 * 1024, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = thumbnail(source, maxSize: 768), let jpeg = image.jpegData(compressionQuality: 0.88) else {
+            throw PackError.invalid("Choose an image up to 24 MB.")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = custom(directory)
+        try jpeg.write(to: file, options: .atomic)
+        cache.removeObject(forKey: file.path as NSString)
+    }
+    private static func thumbnail(_ source: CGImageSource, maxSize: Int) -> UIImage? {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: maxSize] as CFDictionary
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options).map { UIImage(cgImage: $0) }
+    }
+}
+
+struct CoverPhotoPicker: UIViewControllerRepresentable {
+    let completion: (Data?) -> Void
+    func makeCoordinator() -> Delegate { Delegate(completion: completion) }
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ picker: PHPickerViewController, context: Context) {}
+    final class Delegate: NSObject, PHPickerViewControllerDelegate {
+        let completion: (Data?) -> Void
+        init(completion: @escaping (Data?) -> Void) { self.completion = completion }
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard let item = results.first?.itemProvider else { completion(nil); return }
+            item.loadFileRepresentation(forTypeIdentifier: "public.image") { [completion] url, _ in
+                let data = url.flatMap { file -> Data? in
+                    guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                          size <= 24 * 1024 * 1024 else { return nil }
+                    return try? Data(contentsOf: file)
+                }
+                DispatchQueue.main.async { completion(data) }
+            }
+        }
     }
 }
 
@@ -77,6 +168,7 @@ struct HollowHelp: View {
     @AppStorage("hollowHUDCorner") private var hudCorner = "topLeft"
     @AppStorage("hollowPinnedMonitor") private var pinnedMonitor = false
     @AppStorage("hollowHideHomeIndicator") private var hideHomeIndicator = true
+    @AppStorage("hollowLowStorageImport") private var lowStorageImport = false
     @State private var gettingStarted = false
     var body: some View {
         NavigationView {
@@ -105,6 +197,8 @@ struct HollowHelp: View {
                     tip("3. Play", "Tap Play. During a game, the small ⋯ button opens controls, keyboard, mouse and game tools. Drag it out of the way.", icon: "play.fill")
                 }
                 Section(header: Text("Import help")) {
+                    Toggle("Prefer lower disk usage for large ZIPs", isOn: $lowStorageImport)
+                    Text("Hollow can stream supported embedded packs without saving the full Windows EXE first. This saves space and can take longer on compressed archives.").font(.caption).foregroundColor(.secondary)
                     tip("Encrypted games", "Choose the original Windows x64 EXE and PCK together, or the complete game ZIP. Hollow checks recognized Godot 3 and 4 runtimes in that ZIP automatically.", icon: "lock.open")
                     tip("Android packages", "Godot APK assets can be imported, but Android plugins cannot run on iOS. Change the APK engine hint only if automatic detection asks you to.", icon: "shippingbox")
                     tip("What can run?", "The bundled engines are Godot 3.6.3 and 4.7.2, with a managed interpreter for compatible Godot 4 C# games. Desktop-only native plugins, unsupported encryption and missing assets can prevent play. Importing successfully does not guarantee gameplay compatibility.", icon: "checkmark.circle")

@@ -1,23 +1,31 @@
 #include "player_tools.h"
 #include "core/math/expression.h"
 #include "core/io/json.h"
+#include "core/io/resource_loader.h"
 #include "core/os/os.h"
 #include "main/performance.h"
 #include "scene/gui/control.h"
+#include "scene/resources/texture.h"
 #include <cerrno>
 #include <cstdlib>
+#include <cmath>
 #if VERSION_MAJOR >= 4
+#include "core/io/image.h"
 #include "core/object/script_language.h"
 #include "scene/main/window.h"
 #include "core/input/input.h"
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
 #include "servers/audio/audio_server.h"
+#include "servers/rendering/rendering_server.h"
 #else
+#include "core/image.h"
 #include "core/script_language.h"
 #include "scene/main/viewport.h"
 #include "core/os/input.h"
 #include "core/os/keyboard.h"
 #include "core/engine.h"
+#include "core/project_settings.h"
 #include "servers/audio_server.h"
 #endif
 
@@ -452,6 +460,55 @@ Dictionary PlayerTools::request(const Dictionary &command) {
     if (action == "evaluate") return evaluate(command.get("code", ""));
     if (action == "input" || action == "release_input") return input(command);
     if (action == "options" || action == "status") return options(command);
+    if (action == "controller_vibration") {
+        Input *input = Input::get_singleton();
+        if (!input) return failure("Controller input is unavailable.");
+        const Vector2 strength = input->get_joy_vibration_strength(0);
+        Dictionary result; result["ok"] = true;
+        result["rumbleStamp"] = String::num_uint64(input->get_joy_vibration_timestamp(0));
+        result["rumbleStrength"] = MAX(strength.x, strength.y);
+        result["rumbleSeconds"] = input->get_joy_vibration_duration(0);
+        return result;
+    }
+    if (action == "game_icon") {
+        const String path = GLOBAL_GET("application/config/icon");
+        if (!path.begins_with("res://") || path.length() > 512) return failure("The game does not specify a resource icon.");
+#if VERSION_MAJOR >= 4
+        const Ref<Texture2D> texture = ResourceLoader::load(path, "Texture2D");
+        Ref<Image> image = texture.is_valid() ? texture->get_image() : Ref<Image>();
+#else
+        const Ref<Texture> texture = ResourceLoader::load(path, "Texture");
+        Ref<Image> image = texture.is_valid() ? texture->get_data() : Ref<Image>();
+#endif
+        if (image.is_null() || image->get_width() <= 0 || image->get_height() <= 0) return failure("The icon texture is unavailable.");
+        const float scale = MIN(1.0f, 256.0f / MAX(image->get_width(), image->get_height()));
+        if (scale < 1.0f) {
+            image = image->duplicate();
+            image->resize(MAX(1, int(image->get_width() * scale)), MAX(1, int(image->get_height() * scale)));
+        }
+        if (image->save_png("user://.hollow-cover.png") != OK) return failure("Could not save the game icon.");
+        Dictionary result; result["ok"] = true; return result;
+    }
+    if (action == "screenshot") {
+        if (!tree() || !tree()->get_current_scene()) return failure("Wait for the game to finish loading.");
+        const String filename = command.get("filename", "");
+        if (filename.length() != 36) return failure("Invalid screenshot name.");
+        for (int i = 0; i < filename.length(); i++) {
+            const auto c = filename[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == '-')) return failure("Invalid screenshot name.");
+        }
+        Viewport *viewport = tree()->get_root();
+        if (!viewport) return failure("The game viewport is unavailable.");
+        const Ref<ViewportTexture> texture = viewport->get_texture();
+        if (texture.is_null()) return failure("The game viewport has no texture.");
+#if VERSION_MAJOR >= 4
+        const Ref<Image> image = texture->get_image();
+#else
+        const Ref<Image> image = texture->get_data();
+#endif
+        if (image.is_null() || image->get_width() == 0 || image->save_png("user://screenshots/" + filename + ".png") != OK) return failure("Could not save the screenshot.");
+        Dictionary result; result["ok"] = true; return result;
+    }
     if (action == "find_numbers" || action == "refine_numbers") return find_numbers(command);
     if (action == "freeze") {
         int existing=-1;
@@ -504,15 +561,51 @@ Dictionary PlayerTools::options(const Dictionary &command) {
         engine->set_time_scale(speed);
     }
     Dictionary result; result["ok"] = true;
+#if VERSION_MAJOR >= 4
+    const String renderer = OS::get_singleton()->get_current_rendering_method();
+    result["renderer"] = renderer;
+    if (command.has("scale3D") && tree() && tree()->get_root()) {
+        const double scale = command["scale3D"];
+        const int mode = command.get("upscaler", 0);
+        if (!std::isfinite(scale) || scale < 0.5 || scale > 1.0) return failure("3D scale must be between 50% and 100%.");
+        Viewport *viewport = tree()->get_root();
+        const auto applied = [&]() {
+            if (renderer == "mobile" && mode == Viewport::SCALING_3D_MODE_METALFX_SPATIAL) return Viewport::SCALING_3D_MODE_METALFX_SPATIAL;
+            if (renderer == "forward_plus" && mode >= Viewport::SCALING_3D_MODE_BILINEAR && mode <= Viewport::SCALING_3D_MODE_NEAREST) return Viewport::Scaling3DMode(mode);
+            if (mode == Viewport::SCALING_3D_MODE_NEAREST) return Viewport::SCALING_3D_MODE_NEAREST;
+            return Viewport::SCALING_3D_MODE_BILINEAR;
+        }();
+        viewport->set_scaling_3d_mode(applied);
+        viewport->set_scaling_3d_scale(scale);
+    }
+    if (tree() && tree()->get_root()) {
+        Viewport *viewport = tree()->get_root();
+        result["scale3D"] = viewport->get_scaling_3d_scale();
+        result["upscaler"] = int(viewport->get_scaling_3d_mode());
+    }
+    if (bool(command.get("pipelineStats", false)) && renderer != "gl_compatibility" && RenderingServer::get_singleton()) {
+        auto *rendering = RenderingServer::get_singleton();
+        result["pipelineCount"] = int64_t(rendering->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE)
+                + rendering->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW)
+                + rendering->get_rendering_info(RSE::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION));
+    }
+#endif
     AudioServer *audio = AudioServer::get_singleton();
     if (audio && audio->get_bus_count() > 0) {
+        if (command.has("audioPercent")) {
+            const double volume = command["audioPercent"];
+            if (!std::isfinite(volume) || volume < 0 || volume > 100) return failure("Volume must be between 0 and 100%.");
+            if (!launcher_volume_set) initial_master_db = audio->get_bus_volume_db(0);
+            launcher_volume_set = volume != 100;
+            audio->set_bus_volume_db(0, volume == 0 ? -100.0 : initial_master_db + 20.0 * std::log10(volume / 100.0));
+        }
         if (command.has("muted")) {
             Variant muted = command["muted"];
             if (muted.get_type() != Variant::BOOL) return failure("Choose muted or unmuted.");
             audio->set_bus_mute(0, bool(muted));
         }
         result["muted"] = audio->is_bus_mute(0);
-    } else if (command.has("muted")) {
+    } else if (command.has("muted") || command.has("audioPercent")) {
         return failure("Game audio is not ready.");
     }
     result["speed"] = engine->get_time_scale();

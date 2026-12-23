@@ -1,6 +1,8 @@
 import Foundation
 import CryptoKit
 
+typealias ImportTransfer = (_ completed: UInt64, _ total: UInt64) -> Bool
+
 struct ArchiveEntry {
     let name: String
     let size: UInt64
@@ -25,7 +27,7 @@ enum PackageImport {
         }
     }
     @discardableResult
-    static func prepare(_ source: URL, destination: URL, engineHint: UInt32? = nil, progress: ((String) -> Void)? = nil, selected: ((String) -> Void)? = nil) throws -> String? {
+    static func prepare(_ source: URL, destination: URL, engineHint: UInt32? = nil, progress: ((String) -> Void)? = nil, selected: ((String) -> Void)? = nil, transfer: ImportTransfer? = nil, preferLowStorage: Bool = false) throws -> String? {
         if try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
             let files = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             let packs = files.filter { $0.pathExtension.lowercased() == "pck" }
@@ -34,9 +36,9 @@ enum PackageImport {
             let main = packs.first ?? executables[0]
             let values = try main.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw PackError.invalid("The game's main file must be a regular file.") }
-            let packNote = try prepare(main, destination: destination, engineHint: engineHint, progress: progress, selected: selected)
+            let packNote = try prepare(main, destination: destination, engineHint: engineHint, progress: progress, selected: selected, transfer: transfer, preferLowStorage: preferLowStorage)
             progress?("Copying companion folders…")
-            try GameFiles.copyCompanions(from: source, to: GameFiles.staging(for: destination), excluding: [main.lastPathComponent])
+            try GameFiles.copyCompanions(from: source, to: GameFiles.staging(for: destination), excluding: [main.lastPathComponent], transfer: transfer)
             return "Game folder imported with companion assets." + (packNote.map { " " + $0 } ?? "")
         }
         switch source.pathExtension.lowercased() {
@@ -45,9 +47,11 @@ enum PackageImport {
             let bytes = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             try checkSpace(destination, bytes: UInt64(max(0, bytes)))
             progress?("Copying game…")
-            try FileManager.default.copyItem(at: source, to: destination); return nil
+            try copyFile(source, to: destination, bytes: UInt64(max(0, bytes)), transfer: transfer)
+            return nil
         case "exe":
-            let rebased = try embedded(source, destination: destination)
+            progress?("Copying the embedded game pack…")
+            let rebased = try embedded(source, destination: destination, transfer: transfer)
             selected?(source.lastPathComponent)
             return embeddedNote(rebased)
         case "apk", "zip":
@@ -58,10 +62,11 @@ enum PackageImport {
                 selected?(packs[0].name)
                 try checkSpace(destination, bytes: packs[0].size)
                 progress?("Extracting game…")
-                try extract(source, entry: packs[0], destination: destination, limit: 16 << 30)
+                try extract(source, entry: packs[0], destination: destination, limit: 16 << 30, transfer: transfer)
                 if source.pathExtension.lowercased() == "zip" {
+                    progress?("Copying companion folders…")
                     let folder = (packs[0].name as NSString).deletingLastPathComponent
-                    try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination), excluding: [packs[0].name])
+                    try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination), excluding: [packs[0].name], transfer: transfer)
                 }
                 return "Original PCK extracted from \(source.pathExtension.uppercased()). ZIP companion assets are preserved; native libraries are not executed."
             }
@@ -71,17 +76,40 @@ enum PackageImport {
                 let stub = stubURL(for: destination)
                 defer { try? FileManager.default.removeItem(at: temp) }
                 for candidate in executables.prefix(8) {
+                    if transfer?(0, 0) == false { throw CancellationError() }
+                    if candidate.size >= 256 * 1024 * 1024, candidate.size <= 4 << 30,
+                       preferLowStorage || (try? checkSpace(destination, bytes: candidate.size * 2)) == nil {
+                        var extracted = false
+                        do {
+                            extracted = try streamPlainEmbeddedPack(source, entry: candidate, destination: destination, progress: progress, transfer: transfer)
+                        } catch {
+                            try? FileManager.default.removeItem(at: destination)
+                            if transfer?(0, 0) == false { throw CancellationError() }
+                            if (try? checkSpace(destination, bytes: candidate.size)) == nil { throw error }
+                        }
+                        if extracted {
+                            let folder = (candidate.name as NSString).deletingLastPathComponent
+                            progress?("Copying companion folders…")
+                            try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination), transfer: transfer)
+                            selected?(candidate.name)
+                            return "Embedded PCK streamed from ZIP using reduced disk space. Companion assets imported."
+                        }
+                    }
                     do {
                         try checkSpace(destination, bytes: candidate.size)
-                        try extract(source, entry: candidate, destination: temp, limit: 4 << 30)
-                        let rebased = try embedded(temp, destination: destination, stub: stub)
+                        progress?("Extracting the Windows release…")
+                        try extract(source, entry: candidate, destination: temp, limit: 4 << 30, transfer: transfer)
+                        progress?("Copying the embedded game pack…")
+                        let rebased = try embedded(temp, destination: destination, stub: stub, transfer: transfer)
                         try FileManager.default.removeItem(at: temp)
                         let folder = (candidate.name as NSString).deletingLastPathComponent
-                        try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination))
+                        progress?("Copying companion folders…")
+                        try GameFiles.extract(source, entries: files, prefix: folder.isEmpty ? "" : folder + "/", to: GameFiles.staging(for: destination), transfer: transfer)
                         selected?(candidate.name)
                         return embeddedNote(rebased) + " Companion assets imported."
                     } catch { try? FileManager.default.removeItem(at: destination); try? FileManager.default.removeItem(at: temp); try? FileManager.default.removeItem(at: stub); try? FileManager.default.removeItem(at: GameFiles.staging(for: destination)) }
                 }
+                if transfer?(0, 0) == false { throw CancellationError() }
                 throw PackError.invalid("No standalone PCK or supported embedded-PCK EXE found in this ZIP.")
             }
             if packs.count > 1 { throw PackError.invalid("This archive contains several PCKs: \(packs.prefix(6).map(\.name).joined(separator: ", ")). Extract and import the desired complete PCK.") }
@@ -96,7 +124,7 @@ enum PackageImport {
             }
             try checkSpace(destination, bytes: assets.reduce(UInt64(0)) { $0 + $1.size } + (assets.map(\.size).max() ?? 0))
             progress?("Preparing Android assets…")
-            try wrapAssets(source, assets: assets, destination: destination, engineHint: engineHint)
+            try wrapAssets(source, assets: assets, destination: destination, engineHint: engineHint, transfer: transfer)
             selected?("Android assets in " + source.lastPathComponent)
             let libraries = files.filter { $0.name.hasPrefix("lib/") && $0.name.hasSuffix(".so") && !$0.name.contains("libgodot") }.prefix(8).map(\.name)
             return "Original APK asset bytes wrapped in a standalone PCK. Header records the inferred engine family; exact original engine version is unknown. Android plugins and platform-specific textures may prevent execution." + (libraries.isEmpty ? "" : " Ignored Android libraries: \(libraries.joined(separator: ", ")).")
@@ -172,8 +200,47 @@ enum PackageImport {
             throw PackError.invalid("Not enough free storage to import this game. Free up space and try again; the original download is unchanged.")
         }
     }
-    static func extract(_ archive: URL, entry: ArchiveEntry, destination: URL, limit: UInt64) throws {
-        try GPArchive.extract(archive.path, entry: entry.name, destination: destination.path, limit: limit, position: entry.position, index: entry.index)
+    static func extract(_ archive: URL, entry: ArchiveEntry, destination: URL, limit: UInt64, transfer: ImportTransfer? = nil) throws {
+        if let transfer {
+            try GPArchive.extract(archive.path, entry: entry.name, destination: destination.path, limit: limit,
+                                  position: entry.position, index: entry.index, progress: transfer)
+        } else {
+            try GPArchive.extract(archive.path, entry: entry.name, destination: destination.path, limit: limit, position: entry.position, index: entry.index)
+        }
+    }
+    private static func streamPlainEmbeddedPack(_ archive: URL, entry: ArchiveEntry, destination: URL,
+                                                progress: ((String) -> Void)?, transfer: ((UInt64, UInt64) -> Bool)?) throws -> Bool {
+        let footer = destination.appendingPathExtension("footer")
+        defer { try? FileManager.default.removeItem(at: footer) }
+        let endpoint = entry.size - 12
+        let report = transfer ?? { _, _ in true }
+        func readRange(_ begin: UInt64, _ end: UInt64, to url: URL) throws {
+            try GPArchive.extractRange(archive.path, entry: entry.name, destination: url.path, limit: 4 << 30,
+                                       position: entry.position, index: entry.index, begin: begin, end: end, progress: report)
+        }
+        progress?("Checking the embedded pack location…")
+        try readRange(endpoint, entry.size, to: footer)
+        let data = try Data(contentsOf: footer)
+        guard data.count == 12, data.suffix(4) == Data("GDPC".utf8) else { return false }
+        let size = data.prefix(8).enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * $1.offset) }
+        guard size >= 104, size <= endpoint else { return false }
+        try checkSpace(destination, bytes: size)
+        progress?("Streaming the embedded game pack…")
+        try readRange(endpoint - size, endpoint, to: destination)
+        let input = try FileHandle(forReadingFrom: destination)
+        defer { try? input.close() }
+        let header = try input.read(upToCount: 24) ?? Data()
+        // Older layouts may require Windows-relative offset handling.
+        // The streaming path only accepts ordinary standalone Godot 4 packs.
+        guard header.count == 24, header.prefix(4) == Data("GDPC".utf8),
+              [Data([3, 0, 0, 0]), Data([4, 0, 0, 0])].contains(Data(header[4..<8])),
+              header[20] & 1 == 0,
+              let pack = try? PCKInspector.inspect(destination, allowDotnet: true, externalAssembly: true),
+              !pack.needsKey else {
+            try? FileManager.default.removeItem(at: destination)
+            return false
+        }
+        return true
     }
     private static func validateSparseIndex(_ source: URL, index: ArchiveEntry, assets: [ArchiveEntry], temporary: URL) throws {
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -209,20 +276,40 @@ enum PackageImport {
             guard try number(4) == 0, available[path] == size else { throw PackError.invalid("This APK is missing a complete, unencrypted asset: \(path). Use the full download rather than a split APK.") }
         }
     }
-    static func copy(_ input: FileHandle, to output: FileHandle, bytes: UInt64) throws {
+    static func copyFile(_ source: URL, to destination: URL, bytes: UInt64, transfer: ImportTransfer?) throws {
+        // Keep the filesystem's cheap copy for small files and local imports.
+        if transfer == nil || bytes < 16 << 20 ||
+            (source.deletingLastPathComponent().path.hasPrefix(NSHomeDirectory() + "/") && destination.path.hasPrefix(NSHomeDirectory() + "/")) {
+            guard transfer?(0, bytes) != false else { throw CancellationError() }
+            try FileManager.default.copyItem(at: source, to: destination)
+            guard transfer?(bytes, bytes) != false else { throw CancellationError() }
+            return
+        }
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+            throw PackError.invalid("Could not create the staged copy.")
+        }
+        let sourceFile = try FileHandle(forReadingFrom: source)
+        defer { try? sourceFile.close() }
+        let targetFile = try FileHandle(forWritingTo: destination)
+        defer { try? targetFile.close() }
+        try copy(sourceFile, to: targetFile, bytes: bytes, transfer: transfer)
+    }
+    static func copy(_ input: FileHandle, to output: FileHandle, bytes: UInt64, transfer: ImportTransfer? = nil) throws {
         var remaining = bytes
         while remaining > 0 {
+            guard transfer?(bytes - remaining, bytes) != false else { throw CancellationError() }
             let data = try input.read(upToCount: Int(min(remaining, 1024 * 1024))) ?? Data()
             guard !data.isEmpty else { throw PackError.invalid("Truncated game data.") }
             try output.write(contentsOf: data); remaining -= UInt64(data.count)
         }
+        guard transfer?(bytes, bytes) != false else { throw CancellationError() }
     }
     private static func embeddedNote(_ rebased: Bool) -> String {
         rebased ? "Extracted the embedded PCK and corrected its older Godot file offsets. The original EXE was kept unchanged." :
                   "Original embedded PCK extracted from the EXE."
     }
 
-    private static func embedded(_ source: URL, destination: URL, stub: URL? = nil) throws -> Bool {
+    private static func embedded(_ source: URL, destination: URL, stub: URL? = nil, transfer: ImportTransfer? = nil) throws -> Bool {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
         let length = try input.seekToEnd()
         guard length >= 16 else { throw PackError.invalid("No embedded PCK footer found.") }
@@ -240,7 +327,7 @@ enum PackageImport {
         try input.seek(toOffset: start)
         FileManager.default.createFile(atPath: destination.path, contents: nil)
         let output = try FileHandle(forWritingTo: destination); defer { try? output.close() }
-        try copy(input, to: output, bytes: size)
+        try copy(input, to: output, bytes: size, transfer: transfer)
         if let stub = stub, stubBytes >= 64 {
             try input.seek(toOffset: 0)
             FileManager.default.createFile(atPath: stub.path, contents: nil)
@@ -265,7 +352,7 @@ enum PackageImport {
         var value = number.littleEndian
         return withUnsafeBytes(of: &value) { Data($0) }
     }
-    private static func wrapAssets(_ source: URL, assets: [ArchiveEntry], destination: URL, engineHint: UInt32?) throws {
+    private static func wrapAssets(_ source: URL, assets: [ArchiveEntry], destination: URL, engineHint: UInt32?, transfer: ImportTransfer?) throws {
         let temp = destination.deletingLastPathComponent().appendingPathComponent("asset-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         var major = engineHint
@@ -304,16 +391,26 @@ enum PackageImport {
             try output.write(contentsOf: Data(repeating: 0, count: 16 + (engine == 3 ? 0 : 4)))
             payloadOffset += asset.size
         }
+        let total = assets.reduce(UInt64(0)) { $0 + $1.size } * 2
+        var processed: UInt64 = 0
         for (index, asset) in assets.enumerated() {
-            try extract(source, entry: asset, destination: temp, limit: 16 << 30)
+            let prior = processed
+            let stage: ImportTransfer? = transfer.map { report in
+                { current, _ in report(prior + current, total) }
+            }
+            try extract(source, entry: asset, destination: temp, limit: 16 << 30, transfer: stage)
+            processed += asset.size
             let input = try FileHandle(forReadingFrom: temp); defer { try? input.close() }
             var digest = Insecure.MD5()
             while let bytes = try input.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+                guard transfer?(processed, total) != false else { throw CancellationError() }
                 digest.update(data: bytes); try output.write(contentsOf: bytes)
+                processed += UInt64(bytes.count)
             }
             let end = try output.offset(); try output.seek(toOffset: checksums[index])
             try output.write(contentsOf: Data(digest.finalize())); try output.seek(toOffset: end)
             try input.close(); try FileManager.default.removeItem(at: temp)
         }
+        guard transfer?(total, total) != false else { throw CancellationError() }
     }
 }

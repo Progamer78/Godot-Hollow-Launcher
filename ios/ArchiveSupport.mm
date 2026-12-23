@@ -88,4 +88,16 @@ static void archive_error(NSError **error, const std::string &message) {
     if (!PlayerArchive::create(path.fileSystemRepresentation, paths, entries, message)) { archive_error(error, message); return NO; }
     return YES;
 }
++ (BOOL)extractPath:(NSString *)path entry:(NSString *)entry destination:(NSString *)destination limit:(uint64_t)limit position:(uint64_t)position index:(uint64_t)index progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError **)error {
+    return [self extractPath:path entry:entry destination:destination limit:limit position:position index:index begin:0 end:UINT64_MAX progress:progress error:error];
+}
++ (BOOL)extractPath:(NSString *)path entry:(NSString *)entry destination:(NSString *)destination limit:(uint64_t)limit position:(uint64_t)position index:(uint64_t)index begin:(uint64_t)begin end:(uint64_t)end progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError **)error {
+    std::string message;
+    if (!PlayerArchive::extract(path.fileSystemRepresentation, entry.UTF8String, destination.fileSystemRepresentation, limit, message, position, index,
+            [progress](uint64_t completed, uint64_t total) { return progress(completed, total); }, begin, end)) {
+        archive_error(error, message);
+        return NO;
+    }
+    return YES;
+}
 @end

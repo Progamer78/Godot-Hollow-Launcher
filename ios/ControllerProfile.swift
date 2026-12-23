@@ -87,6 +87,10 @@ struct ControllerProfile: Codable, Equatable {
     var mouseSpeed = 700.0
     var wheelRate: Double?
     var reverseWheel: Bool?
+    var hideTouchOnInput: Bool?
+    var forwardRumble: Bool?
+    var leftCurve: String?
+    var rightCurve: String?
     static let defaults = ["A":"Pad A", "B":"Pad B", "X":"Pad X", "Y":"Pad Y", "L1":"Pad L1", "R1":"Pad R1", "L2":"Pad L2", "R2":"Pad R2", "Menu":"Pad Start", "Options":"Pad Select", "L3":"Pad L3", "R3":"Pad R3", "Up":"Pad Up", "Down":"Pad Down", "Left":"Pad Left", "Right":"Pad Right", "Left Stick Up":"W", "Left Stick Down":"S", "Left Stick Left":"A", "Left Stick Right":"D", "Right Stick Up":"Up", "Right Stick Down":"Down", "Right Stick Left":"Left", "Right Stick Right":"Right"]
     var mouseEnabled: Bool { enabled && (leftMode == "mouse" || rightMode == "mouse") }
     var usesWheel: Bool { leftMode == "wheel" || rightMode == "wheel" }
@@ -98,6 +102,8 @@ struct ControllerProfile: Codable, Equatable {
         deadzone = deadzone.isFinite ? min(0.6, max(0.05, deadzone)) : 0.18
         mouseSpeed = mouseSpeed.isFinite ? min(2000, max(100, mouseSpeed)) : 700
         if let rate = wheelRate { wheelRate = rate.isFinite ? min(30, max(2, rate)) : 12 }
+        if let leftCurve, !["linear", "gentle", "aggressive"].contains(leftCurve) { self.leftCurve = nil }
+        if let rightCurve, !["linear", "gentle", "aggressive"].contains(rightCurve) { self.rightCurve = nil }
         var checked: [String:String] = [:]
         for (name,target) in bindings.sorted(by: { $0.key < $1.key }).prefix(96) {
             let trimmed=String(target.trimmingCharacters(in: .whitespaces).prefix(32))
@@ -105,11 +111,12 @@ struct ControllerProfile: Codable, Equatable {
         }
         bindings=checked
     }
-    func stick(_ x: Double, _ y: Double) -> (Double, Double) {
+    func stick(_ x: Double, _ y: Double, curve: String? = nil) -> (Double, Double) {
         guard x.isFinite, y.isFinite else { return (0,0) }
         let length = hypot(x,y)
         guard length > deadzone else { return (0,0) }
-        let strength = min(1, (length-deadzone)/(1-deadzone))
+        let linear = min(1, (length-deadzone)/(1-deadzone))
+        let strength = curve == "gentle" ? linear * linear : (curve == "aggressive" ? sqrt(linear) : linear)
         return (x/length*strength,y/length*strength)
     }
 }

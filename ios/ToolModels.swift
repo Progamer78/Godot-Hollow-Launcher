@@ -33,6 +33,13 @@ struct ToolReply: Decodable {
     var processMs: Double? = nil
     var physicsMs: Double? = nil
     var engineMemoryBytes: Double? = nil
+    var renderer: String? = nil
+    var scale3D: Double? = nil
+    var upscaler: Int? = nil
+    var pipelineCount: Int? = nil
+    var rumbleStamp: String? = nil
+    var rumbleStrength: Double? = nil
+    var rumbleSeconds: Double? = nil
     var searching: Bool? = nil
     var searchDiscovery: Bool? = nil
     var searchTypes: [String]? = nil
