@@ -936,7 +936,7 @@ struct ScreenFitEditor: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Apply") {
                         if apply(draft) { dismiss() } else { saveFailed = true }
-                    }.fontWeight(.semibold)
+                    }
                 }
             }
             .alert("Couldn’t save screen fit", isPresented: $saveFailed) {
