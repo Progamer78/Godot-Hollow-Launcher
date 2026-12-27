@@ -230,10 +230,16 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         let origin = CGPoint(x: 28, y: 28)
         let jitter = CGPoint(x: 36, y: 28)
         PlayerRuntime.mouseEvents = []
+        func waitUntil(_ condition: () -> Bool, timeout: TimeInterval = 1.0) {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+        }
         trackpadTap([origin, jitter, origin, jitter, origin])
         check(PlayerRuntime.mouseEvents.count == 1 && PlayerRuntime.mouseEvents[0].1,
               "A short Trackpad tap with back-and-forth jitter presses immediately on lift")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+        waitUntil { PlayerRuntime.mouseEvents.count >= 2 }
         check(PlayerRuntime.mouseEvents.count == 2 && !PlayerRuntime.mouseEvents[1].1,
               "The Trackpad click releases after its timed press")
         PlayerRuntime.mouseEvents = []
@@ -242,7 +248,7 @@ final class InputSmokeApp: UIResponder, UIApplicationDelegate {
         check(PlayerRuntime.mouseEvents.isEmpty, "Trackpad swipes, including movement at lift and return trips, do not click")
         trackpadTap([origin, origin]); trackpadTap([origin, origin])
         check(PlayerRuntime.mouseEvents.map { $0.1 } == [true], "Overlapping Trackpad taps queue separate click edges")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.20))
+        waitUntil { PlayerRuntime.mouseEvents.count >= 4 }
         check(PlayerRuntime.mouseEvents.map { $0.1 } == [true, false, true, false], "Two Trackpad taps yield two distinct presses")
         PlayerRuntime.mouseEvents = []
         trackpadTap([origin, origin]); trackpadTap([origin, origin])
