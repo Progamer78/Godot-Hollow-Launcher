@@ -202,12 +202,12 @@ jobs:
           sparse-checkout: |
             spine-godot
             spine-cpp
-      - name: Checkout godot-cpp 4.3 for Spine 4.3 extension
+      - name: Checkout godot-cpp 4.5 for Spine 4.3 extension
         if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: godotengine/godot-cpp
-          ref: '4.3'
+          ref: '4.5'
           path: .cache/godot-cpp-4.3
           persist-credentials: false
       - name: Build dual Spine 4.2 and 4.3 dynamic iOS frameworks
