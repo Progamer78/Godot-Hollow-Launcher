@@ -274,6 +274,14 @@ jobs:
           path: .cache/fmod-gdextension
           submodules: true
           persist-credentials: false
+      - name: Restore cached FMOD 2.03.16 installer DMG
+        id: fmod_dmg_cache
+        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/fmod-dmg
+          key: hollow-fmod-2.03.16-dmg-v1
+          enableCrossOsArchive: true
       - name: Build optional FMOD 2.03.16 static iOS extension
         id: fmod_build
         if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit != 'true'
@@ -286,9 +294,10 @@ jobs:
           python3 -m venv .cache/fmod-scons-env
           .cache/fmod-scons-env/bin/pip install scons==4.10.1
           python3 - <<'PY'
-          import base64, json, os, urllib.parse, urllib.request
+          import base64, json, os, shutil, urllib.parse, urllib.request
           from pathlib import Path
           dest = Path('.cache/fmodstudioapi20316ios-installer.dmg')
+          cached_dmg = Path('.cache/fmod-dmg/fmodstudioapi20316ios-installer.dmg')
           def fetch_to(download_url):
               with urllib.request.urlopen(download_url, timeout=180) as src, dest.open('wb') as out:
                   while chunk := src.read(1 << 20):
@@ -300,8 +309,15 @@ jobs:
               head = dest.read_bytes()[:128].lstrip().lower()
               return not (head.startswith(b'<!doctype html') or head.startswith(b'<html'))
           fetched = False
+          if cached_dmg.is_file():
+              shutil.copy2(cached_dmg, dest)
+              if valid_dmg():
+                  print('Using cached FMOD iOS installer:', dest.stat().st_size, 'bytes')
+                  fetched = True
+              else:
+                  dest.unlink(missing_ok=True)
           direct = os.environ.get('FMOD_IOS_DMG_URL', '').strip()
-          if direct:
+          if not fetched and direct:
               try:
                   size = fetch_to(direct)
                   if valid_dmg():
@@ -310,7 +326,9 @@ jobs:
                   else:
                       print('Direct FMOD link did not return a valid installer; trying fmod.com login if configured.')
               except Exception as err:
-                  print('Direct FMOD link failed:', type(err).__name__, '; trying fmod.com login if configured.')
+                  code = getattr(err, 'code', None)
+                  detail = f'HTTP {code}' if code is not None else type(err).__name__
+                  print(f'Direct FMOD link failed ({detail}); trying fmod.com login if configured.')
           if not fetched:
               user = os.environ.get('FMOD_USER', '').strip()
               password = os.environ.get('FMOD_PASSWORD', '').strip()

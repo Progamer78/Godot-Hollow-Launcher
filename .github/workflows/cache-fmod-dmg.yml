@@ -1,0 +1,43 @@
+name: Cache FMOD 2.03.16 installer DMG
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache-dmg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download FMOD iOS installer while direct link is fresh
+        env:
+          FMOD_IOS_DMG_URL: ${{ secrets.FMOD_IOS_DMG_URL || secrets.FMODDOWN }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.error, urllib.request
+          from pathlib import Path
+          direct = os.environ.get('FMOD_IOS_DMG_URL', '').strip()
+          if not direct:
+              raise SystemExit('FMODDOWN / FMOD_IOS_DMG_URL secret is empty.')
+          dest = Path('.cache/fmod-dmg/fmodstudioapi20316ios-installer.dmg')
+          dest.parent.mkdir(parents=True, exist_ok=True)
+          try:
+              with urllib.request.urlopen(direct, timeout=180) as src, dest.open('wb') as out:
+                  while chunk := src.read(1 << 20):
+                      out.write(chunk)
+          except urllib.error.HTTPError as err:
+              raise SystemExit(f'Direct FMOD link returned HTTP {err.code}. Refresh FMODDOWN and re-run.')
+          size = dest.stat().st_size
+          head = dest.read_bytes()[:128].lstrip().lower()
+          if size < 10_000_000 or head.startswith((b'<!doctype html', b'<html')):
+              raise SystemExit(f'Downloaded file ({size} bytes) is not a valid FMOD installer DMG.')
+          print('Cached FMOD iOS installer:', size, 'bytes')
+          PY
+      - name: Save cross-OS FMOD installer cache
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/fmod-dmg
+          key: hollow-fmod-2.03.16-dmg-v1
+          enableCrossOsArchive: true
