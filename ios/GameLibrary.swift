@@ -119,7 +119,10 @@ enum RuntimeSelection {
         }
         if game.pack.requiresDotnet == true && !DotnetRuntime.bundled { return "This game needs a player build with the bundled Godot 4 C#/.NET runtime." }
         if game.pack.major == 4 && game.pack.minor > 7 { return "This pack needs a newer Godot runtime than 4.7.2." }
-        if game.pack.major == 3 && game.pack.minor > 6 { return "This pack needs a newer Godot 3 runtime than 3.6.3." }
+        if game.pack.major == 3 && game.pack.minor > 6 {
+            let v13Compatible = game.pack.format == 1 && game.pack.minor == 7 && (game.pack.scriptVersions ?? []).allSatisfy { $0 <= 13 }
+            if !v13Compatible { return "This pack needs a newer Godot 3 runtime than 3.6.3." }
+        }
         let unbundled = unbundledNativeFiles(for: game)
         if !unbundled.isEmpty, game.allowNativeFallback != true {
             return "This pack includes native components. Enable ‘Try without native extensions’ to attempt offline play. Features that depend on those components will not work."

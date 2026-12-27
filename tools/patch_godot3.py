@@ -80,6 +80,21 @@ def patch(engine):
             'extern bool gp3_main_started;\nvoid OSIPhone::start() {\n\tgp3_main_started = Main::start();')
     anchor = 'Error OSIPhone::open_dynamic_library(const String p_path, void *&p_library_handle, bool p_also_set_library_path) {'
     replace(os_file, anchor, anchor + '\n\tERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Godot Player does not load native game libraries.");')
+    pack_file = engine / "core/io/file_access_pack.cpp"
+    replace(pack_file,
+            'if (ver_major > VERSION_MAJOR || (ver_major == VERSION_MAJOR && ver_minor > VERSION_MINOR)) {\n'
+            '\t\tf->close();\n'
+            '\t\tmemdelete(f);\n'
+            '\t\tERR_FAIL_V_MSG(false, "Pack created with a newer version of the engine: " + itos(ver_major) + "." + itos(ver_minor) + ".");\n'
+            '\t}',
+            'if (ver_major > VERSION_MAJOR || (ver_major == VERSION_MAJOR && ver_minor > VERSION_MINOR && !(ver_major == 3 && ver_minor == 7))) {\n'
+            '\t\tf->close();\n'
+            '\t\tmemdelete(f);\n'
+            '\t\tERR_FAIL_V_MSG(false, "Pack created with a newer version of the engine: " + itos(ver_major) + "." + itos(ver_minor) + ".");\n'
+            '\t}\n'
+            '\tif (ver_major == 3 && ver_minor == 7) {\n'
+            '\t\tWARN_PRINT("Opening Godot 3.7 pack in Godot 3.6.3 compatibility mode.");\n'
+            '\t}')
     # Virtual cursor state must be visible to games querying OS/Input APIs.
     replace(ios / "os_iphone.h", 'virtual void set_mouse_show(bool p_show);',
             'MouseMode player_mouse_mode = MOUSE_MODE_VISIBLE;\n\tvirtual void set_mouse_mode(MouseMode p_mode) { player_mouse_mode = p_mode; }\n\tvirtual MouseMode get_mouse_mode() const { return player_mouse_mode; }\n\tvirtual void set_mouse_show(bool p_show);')

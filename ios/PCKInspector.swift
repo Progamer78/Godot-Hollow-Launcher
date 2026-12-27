@@ -108,6 +108,11 @@ enum PCKInspector {
         var compiledScripts: [PackAsset] = []
         var encryptedFiles: [PackAsset] = []
         var dotnetExample: String?
+        var csAssets: [PackAsset] = []
+        var monoPublish = false
+        var monoAssemblyFiles: [String] = []
+        var resourceAssets: [PackAsset] = []
+        var textScripts: [PackAsset] = []
         var hasManagedAssembly = false
         for _ in 0..<count {
             let length = try reader.u32()
@@ -148,14 +153,25 @@ enum PCKInspector {
                 encryptedEntries.append(asset)
                 if encryptedExample.isEmpty || encryptedExample.hasPrefix("addons/") { encryptedExample = path }
             }
-            if ext == "cs" || path.hasPrefix(".godot/mono/publish/") { dotnetExample = dotnetExample ?? path }
+            if ext == "cs" {
+                dotnetExample = dotnetExample ?? path
+                csAssets.append(asset)
+            }
+            if path.hasPrefix(".godot/mono/publish/") {
+                dotnetExample = dotnetExample ?? path
+                monoPublish = true
+            }
             let managedDLL = path.hasPrefix(".godot/mono/publish/") && ext == "dll"
+            let monoDLL = major == 3 && path.hasPrefix(".mono/assemblies/") && ext == "dll"
             if managedDLL {
                 let name = (path as NSString).lastPathComponent.lowercased()
                 if !name.hasPrefix("system.") && !name.hasPrefix("microsoft.") && !["godotsharp.dll", "mscorlib.dll", "netstandard.dll", "hostfxr.dll", "hostpolicy.dll", "coreclr.dll", "clrjit.dll", "mscordaccore.dll", "mscordbi.dll"].contains(name) { hasManagedAssembly = true }
             }
+            if monoDLL, monoAssemblyFiles.count < 32 { monoAssemblyFiles.append(path) }
             if ext == "gdc" { compiledScripts.append(asset) }
-            if !managedDLL, ["gdextension", "gdnlib", "dll", "so", "dylib"].contains(ext), nativeFiles.count < 32 { nativeFiles.append(path) }
+            if ext == "gd" { textScripts.append(asset) }
+            if ["tscn", "tres", "scn", "res"].contains(ext) { resourceAssets.append(asset) }
+            if !managedDLL && !monoDLL, ["gdextension", "gdnlib", "dll", "so", "dylib"].contains(ext), nativeFiles.count < 32 { nativeFiles.append(path) }
         }
         let directoryEnd = encryptedDirectoryEnd ?? reader.position
         if encryptedDirectoryEnd != nil, reader.position != reader.size { throw PackError.invalid("Encrypted directory contains unexpected trailing data.") }
@@ -223,17 +239,98 @@ enum PCKInspector {
         }
         // Directory-key validation completes before reporting a different
         // unsupported runtime, so recovery never confuses it with a bad key.
+        var skippedOptionalDotnet = false
         if let example = dotnetExample {
-            guard major == 4 && allowDotnet else {
+            if major == 4 && allowDotnet {
+                guard hasManagedAssembly || externalAssembly else { throw PackError.invalid("This C# export keeps its compiled game assembly outside the PCK. Import the complete game ZIP including its data_ folder, or use a complete Android APK.") }
+            } else if major == 3 && flags & 1 == 0 && encryptedFiles.isEmpty && encryptedScripts == 0 &&
+                        (try optionalGodot3CSharp(file, csAssets: csAssets, monoPublish: monoPublish,
+                                                  settings: [binarySettings, textSettings].compactMap { $0 },
+                                                  resources: resourceAssets,
+                                                  scripts: compiledScripts.map { ($0, true) } + textScripts.map { ($0, false) })) {
+                skippedOptionalDotnet = true
+            } else {
                 throw PackError.unsupportedRuntime("This game requires C#/.NET (\(example)). Its managed runtime is not included in this build of Hollow. Windows .NET DLLs cannot be launched by the bundled GDScript runtime.")
             }
-            guard hasManagedAssembly || externalAssembly else { throw PackError.invalid("This C# export keeps its compiled game assembly outside the PCK. Import the complete game ZIP including its data_ folder, or use a complete Android APK.") }
+        }
+        if !skippedOptionalDotnet && !monoAssemblyFiles.isEmpty && nativeFiles.count < 32 {
+            nativeFiles.append(contentsOf: monoAssemblyFiles.prefix(32 - nativeFiles.count))
         }
         var cover: PackCover?
         if flags & 1 == 0 && encryptedFiles.isEmpty && encryptedScripts == 0 {
             cover = try? findCover(file, assets: coverAssets, settings: binarySettings ?? textSettings)
         }
-        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: dotnetExample == nil ? nil : true, steamStartup: steamStartup, cover: cover)
+        return PackInfo(format: format, major: major, minor: minor, patch: patch, fileCount: count, byteCount: packSize, nativeFiles: nativeFiles.isEmpty ? nil : nativeFiles, scriptVersions: versions.isEmpty ? nil : versions.sorted(), encryptedScriptCount: encryptedScripts == 0 ? nil : encryptedScripts, encryptedFileCount: encryptedFiles.isEmpty ? nil : encryptedFiles.count, encryptedDirectory: flags & 1 != 0, requiresDotnet: (dotnetExample == nil || skippedOptionalDotnet) ? nil : true, steamStartup: steamStartup, cover: cover)
+    }
+
+    private static func godot3ScriptGuardsOptionalCS(_ data: Data, isCompiled: Bool) -> Bool {
+        if !isCompiled {
+            guard let text = String(data: data, encoding: .utf8) else { return false }
+            return text.contains("exists(") && text.contains("can_instance(")
+        }
+        let bytes = [UInt8](data)
+        guard bytes.count >= 24, bytes[0] == 0x47, bytes[1] == 0x44, bytes[2] == 0x53, bytes[3] == 0x43 else { return false }
+        func u32(_ at: Int) -> UInt32 {
+            UInt32(bytes[at]) | (UInt32(bytes[at + 1]) << 8) | (UInt32(bytes[at + 2]) << 16) | (UInt32(bytes[at + 3]) << 24)
+        }
+        let version = u32(4), idCount = u32(8)
+        guard version <= 13, idCount <= 100_000 else { return false }
+        var cursor = 24
+        var identifiers = Set<String>()
+        for _ in 0..<idCount {
+            guard cursor <= bytes.count, bytes.count - cursor >= 4 else { return false }
+            let length = Int(u32(cursor))
+            cursor += 4
+            guard length >= 0, length <= 65_536, bytes.count - cursor >= length else { return false }
+            var decoded = [UInt8]()
+            decoded.reserveCapacity(length)
+            for index in cursor..<(cursor + length) {
+                decoded.append(bytes[index] ^ 0xb6)
+            }
+            cursor += length
+            let padding = (4 - (length % 4)) % 4
+            guard bytes.count - cursor >= padding else { return false }
+            cursor += padding
+            while decoded.last == 0 { decoded.removeLast() }
+            if let name = String(bytes: decoded, encoding: .utf8) {
+                identifiers.insert(name)
+            }
+        }
+        return identifiers.contains("ResourceLoader") && identifiers.contains("exists") && identifiers.contains("can_instance")
+    }
+
+    private static func optionalGodot3CSharp(_ file: PackReader, csAssets: [PackAsset], monoPublish: Bool, settings: [PackAsset], resources: [PackAsset], scripts: [(PackAsset, Bool)]) throws -> Bool {
+        guard !csAssets.isEmpty, csAssets.count <= 8, !monoPublish else { return false }
+        let fileBudget: UInt64 = 4 * 1024 * 1024
+        let totalBudget: UInt64 = 64 * 1024 * 1024
+        var total: UInt64 = 0
+        for asset in settings + resources + scripts.map(\.0) {
+            guard asset.size <= fileBudget, asset.size <= totalBudget - total else { return false }
+            total += asset.size
+        }
+        var needles: [Data] = []
+        for asset in csAssets {
+            needles.append(Data(asset.path.utf8))
+            needles.append(Data(("/" + (asset.path as NSString).lastPathComponent).utf8))
+        }
+        let className = Data("CSharpScript".utf8)
+        for asset in settings + resources {
+            try file.seek(asset.offset)
+            let data = try file.read(Int(asset.size))
+            if data.range(of: className) != nil || needles.contains(where: { data.range(of: $0) != nil }) {
+                return false
+            }
+        }
+        var sawGuardedReference = false
+        for (asset, isCompiled) in scripts {
+            try file.seek(asset.offset)
+            let data = try file.read(Int(asset.size))
+            if needles.contains(where: { data.range(of: $0) != nil }) {
+                guard godot3ScriptGuardsOptionalCS(data, isCompiled: isCompiled) else { return false }
+                sawGuardedReference = true
+            }
+        }
+        return sawGuardedReference
     }
 
     private static func findCover(_ file: PackReader, assets: [String: PackAsset], settings: PackAsset?) throws -> PackCover? {

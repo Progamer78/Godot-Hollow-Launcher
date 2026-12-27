@@ -49,31 +49,48 @@ bool safe_path(const std::string &path) {
     }
     return true;
 }
+static std::string short_label(const std::string &path) {
+    return path.size() > 160 ? path.substr(0, 157) + "..." : path;
+}
 bool list(const std::string &archive, std::vector<Entry> &entries, std::string &error) {
     entries.clear(); auto io = callbacks(); unzFile zip = unzOpen2_64(archive.c_str(), &io);
     if (!zip) { error = "Cannot open ZIP/APK. Split, encrypted, or incomplete downloads may not be supported."; return false; }
-    unz_global_info64 global = {}; bool ok = unzGetGlobalInfo64(zip, &global) == UNZ_OK && global.number_entry <= 200000;
+    unz_global_info64 global = {}; bool ok = unzGetGlobalInfo64(zip, &global) == UNZ_OK;
+    if (!ok) error = "ZIP directory header could not be read. The archive may be truncated or use an unsupported ZIP64 layout.";
+    else if (global.number_entry > 200000) { ok = false; error = "ZIP archive has more than 200,000 entries (" + std::to_string(global.number_entry) + "). Nothing was installed."; }
     std::set<std::string> names; uint64_t total = 0, metadata = 0;
     int status = unzGoToFirstFile(zip);
     for (uint64_t i = 0; ok && i < global.number_entry; i++) {
         unz_file_info64 info = {};
         ok = status == UNZ_OK && unzGetCurrentFileInfo64(zip, &info, nullptr, 0, nullptr, 0, nullptr, 0) == UNZ_OK;
-        if (!ok || info.size_filename == 0 || info.size_filename > 16384) { ok = false; break; }
+        if (!ok) { error = "ZIP entry metadata could not be read (entry " + std::to_string(i + 1) + "). Nothing was installed."; break; }
+        if (info.size_filename == 0 || info.size_filename > 16384) { ok = false; error = "ZIP entry has an invalid path length. Nothing was installed."; break; }
         metadata += info.size_filename;
-        if (metadata > 32 * 1024 * 1024) { ok = false; break; }
+        if (metadata > 32 * 1024 * 1024) { ok = false; error = "ZIP directory filenames exceed the 32 MB limit. Nothing was installed."; break; }
         std::vector<char> buffer(info.size_filename + 1);
         ok = unzGetCurrentFileInfo64(zip, &info, buffer.data(), uLong(buffer.size()), nullptr, 0, nullptr, 0) == UNZ_OK;
+        if (!ok) { error = "ZIP entry filename could not be read. Nothing was installed."; break; }
         std::string name(buffer.data(), info.size_filename);
         bool symlink = ((info.external_fa >> 16) & 0170000) == 0120000;
-        if (!ok || !safe_path(name) || !names.insert(name).second || symlink || (info.flag & 1) || (info.compression_method != 0 && info.compression_method != Z_DEFLATED) || info.uncompressed_size > (uint64_t(16) << 30) || total > (uint64_t(32) << 30) - info.uncompressed_size) { ok = false; break; }
+        if (!safe_path(name)) { ok = false; error = "Unsafe ZIP path: " + short_label(name) + ". Nothing was installed."; break; }
+        if (!names.insert(name).second) { ok = false; error = "Duplicate ZIP entry: " + short_label(name) + ". Nothing was installed."; break; }
+        if (symlink) { ok = false; error = "ZIP contains a symbolic link: " + short_label(name) + ". Nothing was installed."; break; }
+        if (info.flag & 1) { ok = false; error = "Encrypted ZIP entry: " + short_label(name) + ". Extract and re-zip without encryption. Nothing was installed."; break; }
+        if (info.compression_method != 0 && info.compression_method != Z_DEFLATED) {
+            ok = false;
+            error = "Unsupported ZIP compression method (" + std::to_string(info.compression_method) + ") on " + short_label(name) + ". Re-zip with Store or standard Deflate (method 8). Nothing was installed.";
+            break;
+        }
+        if (info.uncompressed_size > (uint64_t(16) << 30)) { ok = false; error = "ZIP entry exceeds the 16 GB limit: " + short_label(name) + ". Nothing was installed."; break; }
+        if (total > (uint64_t(32) << 30) - info.uncompressed_size) { ok = false; error = "ZIP total extracted size exceeds the 32 GB limit. Nothing was installed."; break; }
         total += info.uncompressed_size;
         unz64_file_pos position = {};
-        if (unzGetFilePos64(zip, &position) != UNZ_OK) { ok = false; break; }
+        if (unzGetFilePos64(zip, &position) != UNZ_OK) { ok = false; error = "ZIP entry offset could not be read: " + short_label(name) + ". Nothing was installed."; break; }
         entries.push_back({name, info.uncompressed_size, name.back() == '/', position.pos_in_zip_directory, position.num_of_file});
         status = unzGoToNextFile(zip);
     }
     unzClose(zip);
-    if (!ok) { entries.clear(); error = "Unsafe, encrypted, oversized, duplicate, or unsupported ZIP entries. Nothing was installed."; }
+    if (!ok) { entries.clear(); if (error.empty()) error = "Unsafe, encrypted, oversized, duplicate, or unsupported ZIP entries. Nothing was installed."; }
     return ok;
 }
 bool extract(const std::string &archive, const std::string &name, const std::string &destination, uint64_t limit, std::string &error, uint64_t position, uint64_t index, const std::function<bool(uint64_t, uint64_t)> &progress, uint64_t begin, uint64_t end) {
