@@ -159,8 +159,8 @@ jobs:
         id: fmod_select
         env:
           FMOD_USER: ${{ secrets.FMOD_USER }}
-          FMOD_PASSWORD: ${{ secrets.FMOD_PASSWORD }}
-          FMOD_IOS_DMG_URL: ${{ secrets.FMOD_IOS_DMG_URL }}
+          FMOD_PASSWORD: ${{ secrets.FMOD_PASSWORD || secrets.FMOD_PASS }}
+          FMOD_IOS_DMG_URL: ${{ secrets.FMOD_IOS_DMG_URL || secrets.FMODDOWN }}
         run: |
           python3 - <<'PY'
           import os
@@ -192,8 +192,8 @@ jobs:
         if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only
         env:
           FMOD_USER: ${{ secrets.FMOD_USER }}
-          FMOD_PASSWORD: ${{ secrets.FMOD_PASSWORD }}
-          FMOD_IOS_DMG_URL: ${{ secrets.FMOD_IOS_DMG_URL }}
+          FMOD_PASSWORD: ${{ secrets.FMOD_PASSWORD || secrets.FMOD_PASS }}
+          FMOD_IOS_DMG_URL: ${{ secrets.FMOD_IOS_DMG_URL || secrets.FMODDOWN }}
         run: |
           set -o pipefail
           python3 -m venv .cache/fmod-scons-env
@@ -202,19 +202,43 @@ jobs:
           import base64, json, os, urllib.parse, urllib.request
           from pathlib import Path
           dest = Path('.cache/fmodstudioapi20316ios-installer.dmg')
-          url = os.environ.get('FMOD_IOS_DMG_URL', '').strip()
-          if not url:
-              user, password = os.environ['FMOD_USER'], os.environ['FMOD_PASSWORD']
+          def fetch_to(download_url):
+              with urllib.request.urlopen(download_url, timeout=180) as src, dest.open('wb') as out:
+                  while chunk := src.read(1 << 20):
+                      out.write(chunk)
+              return dest.stat().st_size
+          def valid_dmg():
+              if not dest.is_file() or dest.stat().st_size < 10_000_000:
+                  return False
+              head = dest.read_bytes()[:128].lstrip().lower()
+              return not (head.startswith(b'<!doctype html') or head.startswith(b'<html'))
+          fetched = False
+          direct = os.environ.get('FMOD_IOS_DMG_URL', '').strip()
+          if direct:
+              try:
+                  size = fetch_to(direct)
+                  if valid_dmg():
+                      print('Downloaded FMOD iOS installer via direct link:', size, 'bytes')
+                      fetched = True
+                  else:
+                      print('Direct FMOD link did not return a valid installer; trying fmod.com login if configured.')
+              except Exception as err:
+                  print('Direct FMOD link failed:', type(err).__name__, '; trying fmod.com login if configured.')
+          if not fetched:
+              user = os.environ.get('FMOD_USER', '').strip()
+              password = os.environ.get('FMOD_PASSWORD', '').strip()
+              if not (user and password):
+                  raise SystemExit('Could not download FMOD iOS installer from the direct link and no login secrets are available.')
               auth = base64.b64encode(f'{user}:{password}'.encode()).decode()
               req = urllib.request.Request('https://www.fmod.com/api-login', method='POST', headers={'Authorization': 'Basic ' + auth})
               token = json.loads(urllib.request.urlopen(req, timeout=60).read())['token']
               link_url = 'https://www.fmod.com/api-get-download-link?path=files/fmodstudio/api/iOS/&filename=fmodstudioapi20316ios-installer.dmg&user=' + urllib.parse.quote(user)
               req2 = urllib.request.Request(link_url, headers={'Authorization': 'Bearer ' + token})
-              url = json.loads(urllib.request.urlopen(req2, timeout=60).read())['url']
-          with urllib.request.urlopen(url, timeout=180) as src, dest.open('wb') as out:
-              while chunk := src.read(1 << 20):
-                  out.write(chunk)
-          print('Downloaded FMOD iOS installer:', dest.stat().st_size, 'bytes')
+              api_url = json.loads(urllib.request.urlopen(req2, timeout=60).read())['url']
+              size = fetch_to(api_url)
+              if not valid_dmg():
+                  raise SystemExit('Downloaded file from fmod.com does not look like a valid FMOD iOS installer.')
+              print('Downloaded FMOD iOS installer via fmod.com API:', size, 'bytes')
           PY
           python3 tools/prepare_fmod.py stage .cache/godot-source .cache/fmod-gdextension build/fmod-runtime --dmg .cache/fmodstudioapi20316ios-installer.dmg --scons .cache/fmod-scons-env/bin/scons 2>&1 | tee build/fmod-compile.log
           rm -f .cache/fmodstudioapi20316ios-installer.dmg
