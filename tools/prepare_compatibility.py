@@ -52,6 +52,7 @@ def builtin_extension(engine):
             '#include "core/extension/hollow_fmod_config.gen.h"\n'
             '#include "core/extension/hollow_spine_config.gen.h"\n'
             '#include "core/io/dir_access.h"\n'
+            '#include "core/io/file_access.h"\n'
             '#include "core/os/os.h"\n'
             '#include "modules/modules_enabled.gen.h"\n'
             '#include <cstdlib>\n'
