@@ -62,6 +62,20 @@ let nativeURL = dir.appendingPathComponent("native.pck")
 try optionalNative.write(to: nativeURL)
 let nativeInfo = try PCKInspector.inspect(nativeURL)
 precondition(nativeInfo.nativeFiles?.count == 2, "Native dependencies must be reported rather than silently ignored")
+let steamDLL = ".godot/mono/publish/windows-x64/Steam_api64.dll"
+let steamPack = dir.appendingPathComponent("steam-sidecar.pck")
+try fixture(extraPaths: [steamDLL]).write(to: steamPack)
+let steamPackInfo = try PCKInspector.inspect(steamPack)
+precondition(steamPackInfo.nativeFiles == [steamDLL] && steamPackInfo.requiresDotnet != true && !steamPackInfo.usesOfflineSteam,
+             "The Steam DLL should be reported as native without implying a C# dependency")
+checks += 1
+let steamExtension = "addons/godotsteam/godotsteam.gdextension"
+let otherExtensions = (1...32).map { "addons/optional\($0).gdextension" }
+try fixture(extraPaths: otherExtensions + [steamExtension]).write(to: steamPack)
+let steamExtensionInfo = try PCKInspector.inspect(steamPack)
+precondition(steamExtensionInfo.usesOfflineSteam && steamExtensionInfo.nativeFiles == otherExtensions,
+             "Detect the GodotSteam extension even after the native file report fills up")
+checks += 1
 
 do {
     let config = Data("config_version=5\n[application]\nconfig/icon=\"res://icon.png\"\n".utf8)

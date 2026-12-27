@@ -95,6 +95,20 @@ def patch(engine):
             '\tif (ver_major == 3 && ver_minor == 7) {\n'
             '\t\tWARN_PRINT("Opening Godot 3.7 pack in Godot 3.6.3 compatibility mode.");\n'
             '\t}')
+    variant_call = engine / "core/variant_call.cpp"
+    replace(variant_call,
+            '#ifdef DEBUG_ENABLED\n'
+            '\t\tif (!E) {\n'
+            '\t\t\tr_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '#endif\n'
+            '\t\t_VariantCall::FuncData &funcdata = E->get();',
+            '\t\tif (!E) {\n'
+            '\t\t\tr_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;\n'
+            '\t\t\treturn;\n'
+            '\t\t}\n'
+            '\t\t_VariantCall::FuncData &funcdata = E->get();')
     # Virtual cursor state must be visible to games querying OS/Input APIs.
     replace(ios / "os_iphone.h", 'virtual void set_mouse_show(bool p_show);',
             'MouseMode player_mouse_mode = MOUSE_MODE_VISIBLE;\n\tvirtual void set_mouse_mode(MouseMode p_mode) { player_mouse_mode = p_mode; }\n\tvirtual MouseMode get_mouse_mode() const { return player_mouse_mode; }\n\tvirtual void set_mouse_show(bool p_show);')
@@ -120,15 +134,37 @@ def patch(engine):
             '\telse if (!self.window) [self stopRendering];\n}\n\n- (void)startRendering {')
     replace(ios / "godot_view.mm", '- (void)drawView {',
             '- (void)drawView {\n\tif (!self.window || self.bounds.size.width < 1 || self.bounds.size.height < 1) return;')
+    replace(os_file, '#include "drivers/unix/syslog_logger.h"',
+            '#include "drivers/unix/syslog_logger.h"\n#include <cstdio>\n#include <cstdlib>\n'
+            'class HollowGodot3FileLogger : public Logger {\n'
+            '\tFILE *file = nullptr;\n'
+            'public:\n'
+            '\texplicit HollowGodot3FileLogger(const char *p_path) {\n'
+            '\t\tif (p_path && p_path[0]) file = std::fopen(p_path, "a");\n'
+            '\t}\n'
+            '\tvirtual void logv(const char *p_format, va_list p_list, bool p_err) override {\n'
+            '\t\tif (!file || !should_log(p_err)) return;\n'
+            '\t\tstd::vfprintf(file, p_format, p_list);\n'
+            '\t\tstd::fflush(file);\n'
+            '\t}\n'
+            '\tvirtual ~HollowGodot3FileLogger() {\n'
+            '\t\tif (file) { std::fclose(file); file = nullptr; }\n'
+            '\t}\n'
+            '};')
+    replace(os_file, '\tloggers.push_back(memnew(SyslogLogger));',
+            '\tloggers.push_back(memnew(SyslogLogger));\n'
+            '\tif (const char *hollow_log = std::getenv("HOLLOW_GODOT3_LOG")) {\n'
+            '\t\tif (hollow_log[0]) loggers.push_back(memnew(HollowGodot3FileLogger(hollow_log)));\n'
+            '\t}')
     replace(renderer, '#import "godot_view_renderer.h"',
-            '#import "godot_view_renderer.h"\n#import "app_delegate.h"\n#import "view_controller.h"\nextern bool gp3_main_started;\nextern void gp3_render_ready();')
+            '#import "godot_view_renderer.h"\n#import "app_delegate.h"\n#import "view_controller.h"\nextern bool gp3_main_started;\nextern void gp3_render_ready();\nextern void gp3_record_stage(const char *stage);')
     replace(renderer, '@property(assign, nonatomic) BOOL hasFinishedSetup;',
             '@property(assign, nonatomic) BOOL hasFinishedSetup;\n@property(assign, nonatomic) BOOL playerFailed;\n- (void)playerFailure;')
     replace(renderer, '\t\texit(0);', '\t\t[self playerFailure];\n\t\treturn YES;')
     replace(renderer, '- (BOOL)setupView:(UIView *)view {', '- (BOOL)setupView:(UIView *)view {\n\tif (self.playerFailed) return YES;')
-    replace(renderer, '\tMain::setup2();', '\tif (Main::setup2() != OK) { [self playerFailure]; return; }\n\tgp3_render_ready();')
+    replace(renderer, '\tMain::setup2();', '\tgp3_record_stage("calling Main::setup2");\n\tif (Main::setup2() != OK) { gp3_record_stage("Main::setup2 failed"); [self playerFailure]; return; }\n\tgp3_record_stage("Main::setup2 succeeded");\n\tgp3_render_ready();')
     replace(renderer, '\t\tOSIPhone::get_singleton()->start();',
-            '\t\tOSIPhone::get_singleton()->start();\n\t\tif (!gp3_main_started || !OS::get_singleton()->get_main_loop()) [self playerFailure];')
+            '\t\tgp3_record_stage("calling Main::start");\n\t\tOSIPhone::get_singleton()->start();\n\t\tgp3_record_stage("Main::start returned");\n\t\tif (!gp3_main_started || !OS::get_singleton()->get_main_loop()) [self playerFailure];')
     # Two @end markers exist (private interface and implementation).
     text = renderer.read_text(encoding="utf-8")
     at = text.rfind("@end")

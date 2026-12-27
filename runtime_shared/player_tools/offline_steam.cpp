@@ -7,9 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 
-// Legacy GodotSteam surface for games with a built-in offline mode. Register
-// it only for opted-in launches. Never claim that Steam initialized, a user
-// signed in, an entitlement exists, or a remote operation succeeded.
+// GodotSteam surface for games with a built-in offline mode. Register it only
+// when Steam integration is detected. Live Steam services are unavailable.
 class HollowOfflineSteam : public Object {
     GDCLASS(HollowOfflineSteam, Object);
 
@@ -50,6 +49,9 @@ public:
         result["verbal"] = "Steam is unavailable in Hollow.";
         return result;
     }
+    Dictionary steamInitEx(int64_t = 0, bool = false) { return steamInit(); }
+    bool isSteamRunning() { return false; }
+    void steamShutdown() {}
     bool loggedOn() { return false; }
     int64_t getSteamID() { return 0; }
     String getPersonaName() { return {}; }
@@ -90,6 +92,9 @@ public:
 
 void HollowOfflineSteam::_bind_methods() {
     ClassDB::bind_method(D_METHOD("steamInit", "retrieve_stats", "app_id"), &HollowOfflineSteam::steamInit, DEFVAL(false), DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("steamInitEx", "app_id", "embed_callbacks"), &HollowOfflineSteam::steamInitEx, DEFVAL(0), DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("isSteamRunning"), &HollowOfflineSteam::isSteamRunning);
+    ClassDB::bind_method(D_METHOD("steamShutdown"), &HollowOfflineSteam::steamShutdown);
     ClassDB::bind_method(D_METHOD("loggedOn"), &HollowOfflineSteam::loggedOn);
     ClassDB::bind_method(D_METHOD("getSteamID"), &HollowOfflineSteam::getSteamID);
     ClassDB::bind_method(D_METHOD("getPersonaName"), &HollowOfflineSteam::getPersonaName);
@@ -177,7 +182,7 @@ void hollow_register_offline_steam() {
     ClassDB::register_class<HollowOfflineSteam>();
     offline_steam = memnew(HollowOfflineSteam);
     engine->add_singleton(Engine::Singleton("Steam", offline_steam, "HollowOfflineSteam"));
-    print_line("Hollow: legacy Steam compatibility enabled; Steam is offline.");
+    print_line("Hollow: GodotSteam compatibility enabled. Steam is offline.");
 }
 
 void hollow_unregister_offline_steam() {

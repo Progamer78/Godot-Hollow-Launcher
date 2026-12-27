@@ -7,7 +7,10 @@
 #include "core/templates/hash_set.h"
 #include "modules/mono/utils/path_utils.h"
 #include <mono/jit/jit.h>
+#include <cinttypes>
 #include <cstdio>
+#include <cstring>
+#include <strings.h>
 #ifdef APPLE_EMBEDDED_ENABLED
 #include <CoreFoundation/CoreFoundation.h>
 #include <limits.h>
@@ -32,6 +35,49 @@ static String trusted_bundle_root() {
 extern "C" int coreclr_initialize(const char *, const char *, int, const char **, const char **, void **, unsigned int *);
 extern "C" void *mono_aot_module_System_Private_CoreLib_info;
 extern "C" void *mono_aot_module_GodotSharp_info;
+
+static bool steam_unavailable() {
+	return false;
+}
+
+static int steam_init_flat(char *error_message) {
+	// SteamErrMsg, when provided, is a 1024-byte buffer.
+	if (error_message) {
+		constexpr char message[] = "Steam is unavailable in Hollow.";
+		std::memcpy(error_message, message, sizeof(message));
+	}
+	return 2; // k_ESteamAPIInitResult_NoSteamClient.
+}
+
+static void steam_no_callbacks() {}
+
+static bool is_windows_steam_library(const char *path) {
+	const char *name = path;
+	for (; *path; ++path) {
+		if (*path == '/' || *path == '\\') {
+			name = path + 1;
+		}
+	}
+	return strcasecmp(name, "steam_api64") == 0 || strcasecmp(name, "steam_api64.dll") == 0;
+}
+
+static void *steam_pinvoke_override(const char *library, const char *symbol) {
+	if (!is_windows_steam_library(library)) {
+		return nullptr;
+	}
+	if (std::strcmp(symbol, "SteamAPI_Init") == 0 ||
+			std::strcmp(symbol, "SteamAPI_InitSafe") == 0 ||
+			std::strcmp(symbol, "SteamAPI_IsSteamRunning") == 0) {
+		return reinterpret_cast<void *>(&steam_unavailable);
+	}
+	if (std::strcmp(symbol, "SteamAPI_InitFlat") == 0) {
+		return reinterpret_cast<void *>(&steam_init_flat);
+	}
+	if (std::strcmp(symbol, "SteamAPI_Shutdown") == 0 || std::strcmp(symbol, "SteamAPI_RunCallbacks") == 0) {
+		return reinterpret_cast<void *>(&steam_no_callbacks);
+	}
+	return nullptr;
+}
 
 static uint32_t pe_u32(const Vector<uint8_t> &bytes, int offset) {
 	return uint32_t(bytes[offset]) | uint32_t(bytes[offset + 1]) << 8 | uint32_t(bytes[offset + 2]) << 16 | uint32_t(bytes[offset + 3]) << 24;
@@ -147,7 +193,10 @@ int hollow_dotnet_initialize(const char *, const char *, int, const char **, con
 	files->list_dir_begin(); int count = 0; uint64_t total = 0;
 	for (String name = files->get_next(); !name.is_empty(); name = files->get_next()) {
 		if (files->current_is_dir() || name.get_extension().to_lower() != "dll") continue;
-		if (name != assembly + ".dll" && (trusted_names.has(name.to_lower()) || windows_runtime_component(name.to_lower()))) continue;
+		if (name != assembly + ".dll") {
+			const String lower_name = name.to_lower();
+			if (lower_name == "steam_api64.dll" || trusted_names.has(lower_name) || windows_runtime_component(lower_name)) continue;
+		}
 		Ref<FileAccess> input = FileAccess::open(source.path_join(name), FileAccess::READ);
 		ERR_FAIL_COND_V(input.is_null() || input->get_length() > 32 * 1024 * 1024, -1);
 		const uint64_t length = input->get_length();
@@ -169,13 +218,17 @@ int hollow_dotnet_initialize(const char *, const char *, int, const char **, con
 	}
 	files->list_dir_end();
 	CharString trusted = tpa.utf8(), paths = (cache + ":" + managed).utf8(), base = managed.utf8(), native = (bundled + ":" + bundled.path_join("Frameworks")).utf8();
-	const char *keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "APP_CONTEXT_BASE_DIRECTORY", "NATIVE_DLL_SEARCH_DIRECTORIES" };
-	const char *values[] = { trusted.get_data(), paths.get_data(), base.get_data(), native.get_data() };
+	// Mono 10 accepts a native resolver address as a hosting property. Any
+	// unhandled symbol goes through Mono's ordinary native resolution.
+	char pinvoke_override[2 + sizeof(uintptr_t) * 2 + 1];
+	std::snprintf(pinvoke_override, sizeof(pinvoke_override), "0x%" PRIxPTR, reinterpret_cast<uintptr_t>(&steam_pinvoke_override));
+	const char *keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "APP_CONTEXT_BASE_DIRECTORY", "NATIVE_DLL_SEARCH_DIRECTORIES", "PINVOKE_OVERRIDE" };
+	const char *values[] = { trusted.get_data(), paths.get_data(), base.get_data(), native.get_data(), pinvoke_override };
 	mono_aot_register_module(reinterpret_cast<void **>(mono_aot_module_System_Private_CoreLib_info));
 	mono_aot_register_module(reinterpret_cast<void **>(mono_aot_module_GodotSharp_info));
 	mono_jit_set_aot_mode(MONO_AOT_MODE_INTERP);
 	print_line("HOLLOW_DOTNET: Starting signed Mono interpreter with independent managed game assemblies.");
-	return coreclr_initialize("Hollow", "Hollow", 4, keys, values, handle, domain);
+	return coreclr_initialize("Hollow", "Hollow", sizeof(keys) / sizeof(keys[0]), keys, values, handle, domain);
 }
 
 #ifdef HOLLOW_DOTNET_PROOF

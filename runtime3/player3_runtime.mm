@@ -9,6 +9,7 @@
 #include "core/script_language.h"
 #include "modules/player_tools/player_tools.h"
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <atomic>
@@ -22,6 +23,16 @@ int gargc = 0;
 char **gargv = nullptr;
 NSString *gp3_save_path;
 bool gp3_main_started = false;
+
+void gp3_record_stage(const char *stage) {
+    if (!gp3_save_path || !stage) return;
+    NSString *path = [gp3_save_path stringByAppendingPathComponent:@"startup.log"];
+    FILE *file = std::fopen(path.fileSystemRepresentation, "a");
+    if (!file) return;
+    std::fprintf(file, "%s Godot 3: %s\n", [NSDate.date description].UTF8String, stage);
+    std::fflush(file);
+    std::fclose(file);
+}
 static bool ready = false;
 static bool attempted = false;
 static std::atomic<bool> controller_override(false);
@@ -207,14 +218,20 @@ static UIViewController *start(NSString *pack, NSString *saves, NSString *render
         return nil;
     }
     attempted = true; gp3_save_path = [saves copy]; keys = [NSMutableDictionary new]; buttons = [NSMutableDictionary new];
-    NSArray<NSString *> *arguments = @[NSBundle.mainBundle.executablePath, @"--main-pack", pack, @"--log-file", [saves stringByAppendingPathComponent:@"player.log"]];
+    NSString *logPath = [saves stringByAppendingPathComponent:@"player.log"];
+    setenv("HOLLOW_GODOT3_LOG", logPath.fileSystemRepresentation, 1);
+    if (FILE *reset = std::fopen(logPath.fileSystemRepresentation, "w")) std::fclose(reset);
+    gp3_record_stage("entered Godot3Runtime start()");
+    NSArray<NSString *> *arguments = @[NSBundle.mainBundle.executablePath, @"--main-pack", pack];
     gargc = (int)arguments.count; gargv = (char **)calloc(gargc + 1, sizeof(char *));
     for (int index = 0; index < gargc; index++) gargv[index] = strdup(arguments[index].UTF8String);
     GP3AppDelegate *delegate = [GP3AppDelegate getSingleton];
+    gp3_record_stage("calling Main::setup via didFinishLaunching");
     if (![delegate application:UIApplication.sharedApplication didFinishLaunchingWithOptions:nil]) {
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:32 userInfo:@{NSLocalizedDescriptionKey:@"Godot 3 project setup failed. See player.log, then close and reopen the app."}];
         return nil;
     }
+    gp3_record_stage("returned from Main::setup");
     if (String(GLOBAL_GET("application/run/main_scene")).empty()) {
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:33 userInfo:@{NSLocalizedDescriptionKey:@"This pack has no main scene. It may be incomplete or resource-only. Close and reopen the app."}];
         return nil;
@@ -224,8 +241,10 @@ static UIViewController *start(NSString *pack, NSString *saves, NSString *render
     double width = GLOBAL_GET("display/window/size/width"), height = GLOBAL_GET("display/window/size/height");
     if (width > 0 && height > 0) ratio = width / height;
     // Orientation is owned by the host. Rendering stays inside its fitted view.
+    gp3_record_stage("creating Godot 3 view controller");
     [delegate createViewController];
     observe_lifecycle();
+    gp3_record_stage("waiting for first view attach / setup2");
     // The upstream view starts rendering once attached to the SwiftUI window;
     // setup2 must not run against a detached or zero-size GL framebuffer.
     return GP3AppDelegate.viewController;

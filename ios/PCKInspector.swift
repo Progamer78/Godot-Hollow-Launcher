@@ -6,6 +6,14 @@ struct PackCover: Codable, Equatable {
 }
 
 struct PackInfo: Codable, Equatable {
+    static func isWindowsSteamAPI(_ path: String) -> Bool {
+        (path as NSString).lastPathComponent.caseInsensitiveCompare("steam_api64.dll") == .orderedSame
+    }
+
+    static func isGodotSteamExtension(_ path: String) -> Bool {
+        (path as NSString).lastPathComponent.caseInsensitiveCompare("godotsteam.gdextension") == .orderedSame
+    }
+
     let format: UInt32
     let major: UInt32
     let minor: UInt32
@@ -20,6 +28,9 @@ struct PackInfo: Codable, Equatable {
     var requiresDotnet: Bool? = nil
     var steamStartup: Bool? = nil
     var cover: PackCover? = nil
+    var usesOfflineSteam: Bool {
+        major == 4 && (steamStartup == true || nativeFiles?.contains(where: Self.isGodotSteamExtension) == true)
+    }
     var needsKey: Bool { (encryptedScriptCount ?? 0) > 0 || (encryptedFileCount ?? 0) > 0 || encryptedDirectory == true }
     var version: String { "\(major).\(minor).\(patch)" }
 }
@@ -100,6 +111,7 @@ enum PCKInspector {
         var textSettings: PackAsset?
         var coverAssets: [String: PackAsset] = [:]
         var steamScript: PackAsset?
+        var steamStartup: Bool?
         var ranges: [(UInt64, UInt64)] = []
         var nativeFiles: [String] = []
         var encryptedScripts = 0
@@ -144,6 +156,7 @@ enum PCKInspector {
             if path == "scripts/Steam.gd" { steamScript = asset }
             if path == "project.godot", size == 0 { throw PackError.invalid("Empty project settings file.") }
             let ext = (path as NSString).pathExtension.lowercased()
+            if major == 4 && ext == "gdextension" && PackInfo.isGodotSteamExtension(path) { steamStartup = true }
             if flags & 1 == 0 && !encrypted && size <= 6 << 20 && coverAssets.count < 12_000,
                ["png", "jpg", "jpeg", "webp", "ctex", "import"].contains(ext) {
                 coverAssets[path] = asset
@@ -156,6 +169,12 @@ enum PCKInspector {
             if ext == "cs" {
                 dotnetExample = dotnetExample ?? path
                 csAssets.append(asset)
+            }
+            // This Windows sidecar is neither a managed game assembly nor
+            // a Godot extension. Keep it visible in the import metadata.
+            if ext == "dll" && PackInfo.isWindowsSteamAPI(path) {
+                if nativeFiles.count < 32 { nativeFiles.append(path) }
+                continue
             }
             if path.hasPrefix(".godot/mono/publish/") {
                 dotnetExample = dotnetExample ?? path
@@ -224,8 +243,7 @@ enum PCKInspector {
             guard asset.size >= 4 else { throw PackError.invalid("Truncated project.binary.") }
             guard try readAsset(asset, limit: 64 * 1024 * 1024, prefix: 4) == Data("ECFG".utf8) else { throw PackError.invalid("Invalid project.binary signature.") }
         }
-        var steamStartup: Bool?
-        if let settings = binarySettings, let script = steamScript, settings.size <= 512 * 1024, script.size <= 256 * 1024 {
+        if steamStartup != true, let settings = binarySettings, let script = steamScript, settings.size <= 512 * 1024, script.size <= 256 * 1024 {
             let project = try readAsset(settings, limit: 512 * 1024)
             let source = try readAsset(script, limit: 256 * 1024)
             if project.range(of: Data("*res://scripts/Steam.gd".utf8)) != nil,

@@ -15,19 +15,45 @@ enum GameFiles {
     // Portable managed assemblies are handled by the interpreter, never dlopen.
     static func managed(_ name: String) -> Bool {
         let parts = name.split(separator: "/")
-        return parts.count >= 2 && parts[0].hasPrefix("data_") && name.lowercased().hasSuffix(".dll")
+        return parts.count >= 2 && parts[0].hasPrefix("data_") && name.lowercased().hasSuffix(".dll") && !PackInfo.isWindowsSteamAPI(name)
     }
+
+    private static func isSteamCompanion(_ name: String, size: UInt64) -> Bool {
+        size >= 88 && PackInfo.isWindowsSteamAPI(name) &&
+            !name.split(separator: "/").contains("__MACOSX")
+    }
+
+    private static func removeInvalidSteamCompanion(at url: URL, name: String, size: UInt64) throws {
+        guard isSteamCompanion(name, size: size) else { return }
+        // Keep Windows PE DLLs as data for games that check for the file beside
+        // the executable. The managed runtime handles supported calls separately.
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        if let dos = try file.read(upToCount: 64), dos.count == 64, dos[0] == 0x4d, dos[1] == 0x5a {
+            let peOffset = dos[60..<64].enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << (8 * $1.offset) }
+            if peOffset >= 64, peOffset <= size - 24 {
+                try file.seek(toOffset: peOffset)
+                if let pe = try file.read(upToCount: 24), pe.count == 24,
+                   pe.starts(with: [0x50, 0x45, 0, 0]), pe[23] & 0x20 != 0 {
+                    return
+                }
+            }
+        }
+        try FileManager.default.removeItem(at: url)
+    }
+
     static func externalAssembly(in root: URL?) -> Bool {
         guard let root = root, let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return false }
         return dirs.contains { dir in
-            guard dir.lastPathComponent.hasPrefix("data_"), let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return false }
+            guard dir.lastPathComponent.hasPrefix("data_"), let contents = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return false }
+            let files = contents.filter { !PackInfo.isWindowsSteamAPI($0.lastPathComponent) }
             return files.contains { $0.pathExtension.lowercased() == "dll" && !$0.lastPathComponent.lowercased().hasPrefix("system.") && !$0.lastPathComponent.lowercased().hasPrefix("microsoft.") && $0.lastPathComponent != "GodotSharp.dll" && $0.lastPathComponent != "mscorlib.dll" && $0.lastPathComponent != "netstandard.dll" && $0.lastPathComponent != "coreclr.dll" && $0.lastPathComponent != "hostfxr.dll" && $0.lastPathComponent != "hostpolicy.dll" && $0.lastPathComponent != "clrjit.dll" && $0.lastPathComponent != "mscordaccore.dll" && $0.lastPathComponent != "mscordbi.dll" }
         }
     }
     static func extract(_ archive: URL, entries: [ArchiveEntry], prefix: String, to root: URL, excluding: Set<String> = [], transfer: ImportTransfer? = nil) throws {
         let selected = entries.filter { !$0.directory && $0.name.hasPrefix(prefix) && !excluding.contains($0.name) }
             .map { ($0, String($0.name.dropFirst(prefix.count))) }
-            .filter { installable($0.1) || managed($0.1) }
+            .filter { installable($0.1) || managed($0.1) || isSteamCompanion($0.1, size: $0.0.size) }
         guard selected.count <= 100000 else { throw PackError.invalid("Game Files contains too many entries.") }
         var total: UInt64 = 0
         for (entry, name) in selected {
@@ -43,11 +69,14 @@ enum GameFiles {
             let prior = done
             let item: ImportTransfer? = transfer.map { report in { current, _ in report(prior + current, totalBytes) } }
             try PackageImport.extract(archive, entry: entry, destination: destination, limit: 4 << 30, transfer: item)
+            try removeInvalidSteamCompanion(at: destination, name: name, size: entry.size)
             done += entry.size
         }
     }
     static func copyCompanions(from source: URL, to destination: URL, excluding: Set<String>, transfer: ImportTransfer? = nil) throws {
-        let files = try SafeFiles.children(source).filter { !excluding.contains($0.1) && (installable($0.1) || managed($0.1)) }
+        let files = try SafeFiles.children(source).filter { _, name, size in
+            !excluding.contains(name) && (installable(name) || managed(name) || isSteamCompanion(name, size: UInt64(size)))
+        }
         let total = files.reduce(UInt64(0)) { $0 + UInt64($1.2) }
         try PackageImport.checkSpace(destination, bytes: total)
         var done: UInt64 = 0
@@ -57,6 +86,7 @@ enum GameFiles {
             let prior = done
             let item: ImportTransfer? = transfer.map { report in { current, _ in report(prior + current, total) } }
             try PackageImport.copyFile(file, to: target, bytes: UInt64(size), transfer: item)
+            try removeInvalidSteamCompanion(at: target, name: name, size: UInt64(size))
             done += UInt64(size)
         }
     }

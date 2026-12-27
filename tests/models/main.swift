@@ -74,6 +74,15 @@ native.pack.nativeFiles = ["addons/limboai/bin/limboai.gdextension"]
 require(RuntimeSelection.problem(for: native) == nil, "Statically bundled LimboAI must satisfy its descriptor without loading a pack DLL")
 native.pack.nativeFiles?.append("addons/other/other.gdextension")
 require(RuntimeSelection.problem(for: native) != nil, "Bundled LimboAI must not bypass unrelated native dependency checks")
+native.pack.nativeFiles = ["addons/steam/Steam_API64.DLL"]
+require(RuntimeSelection.problem(for: native) == nil, "The Windows Steam API sidecar alone does not block launch")
+require(!native.pack.usesOfflineSteam, "The sidecar alone does not imply a GodotSteam singleton")
+native.pack.nativeFiles?.append("addons/steam/GodotSteam.gdextension")
+require(native.pack.usesOfflineSteam && RuntimeSelection.problem(for: native) == nil,
+        "Detect GodotSteam in existing library entries and let the bundled offline singleton handle startup")
+native.pack.nativeFiles?.append("addons/steam/unrelated.gdextension")
+require(RuntimeSelection.problem(for: native) != nil, "Offline Steam does not satisfy other native extensions")
+require(!GameFiles.managed("data_Game_windows_x86_64/Steam_API64.DLL"), "The Windows Steam API stays out of managed companion files")
 native.allowNativeFallback = true
 native.pack = PackInfo(format: 1, major: 3, minor: 6, patch: 3, fileCount: 1, byteCount: 1)
 require(RuntimeSelection.problem(for: native) == nil, "Godot 3 packs must select the isolated runtime automatically")
@@ -272,6 +281,35 @@ do {
     var gestures = TouchGestures(); gestures.enabled = true; gestures.twoFingerDrag = true; gestures.twoFingerDoubleTap = "Mouse Right"
     let decoded = try JSONDecoder().decode(TouchGestures.self, from: JSONEncoder().encode(gestures))
     require(decoded.twoFingerDrag == true && decoded.twoFingerDoubleTap == "Mouse Right", "Drag and double-tap choices persist")
+}
+
+do {
+    let source = temporary.appendingPathComponent("steam-download")
+    let companionName = "data_Game_windows_x86_64/Steam_API64.DLL"
+    let invalidName = "fake/steam_api64.dll"
+    let dll = source.appendingPathComponent(companionName)
+    let invalid = source.appendingPathComponent(invalidName)
+    for file in [dll, invalid] {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    }
+    var pe = Data(repeating: 0, count: 152)
+    pe[0] = 0x4d; pe[1] = 0x5a; pe[60] = 128
+    pe[128] = 0x50; pe[129] = 0x45
+    pe[132] = 0x64; pe[133] = 0x86; pe[151] = 0x20
+    try pe.write(to: dll)
+    try Data(repeating: 0xff, count: pe.count).write(to: invalid)
+
+    let folderOutput = temporary.appendingPathComponent("steam-folder-output")
+    try GameFiles.copyCompanions(from: source, to: folderOutput, excluding: [])
+    let zip = temporary.appendingPathComponent("steam-companions.zip")
+    try GPArchive.create(zip.path, files: [dll.path, invalid.path], names: [companionName, invalidName])
+    let zipOutput = temporary.appendingPathComponent("steam-zip-output")
+    try GameFiles.extract(zip, entries: PackageImport.entries(zip), prefix: "", to: zipOutput)
+    for output in [folderOutput, zipOutput] {
+        let preserved = try Data(contentsOf: output.appendingPathComponent(companionName))
+        require(preserved == pe && !GameFiles.externalAssembly(in: output), "Keep the original Steam DLL as data in both import paths")
+        require(!FileManager.default.fileExists(atPath: output.appendingPathComponent(invalidName).path), "Reject non-PE data named like the Steam DLL")
+    }
 }
 
 do {

@@ -214,20 +214,22 @@ class BuildToolsTests(unittest.TestCase):
             if (engine / "platform/iphone/SCsub").is_file():
                 for folder in ["platform/iphone", "drivers", "modules"]:
                     shutil.copytree(engine / folder, target / folder)
-                pack_cpp = target / "core/io/file_access_pack.cpp"
-                pack_cpp.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(engine / "core/io/file_access_pack.cpp", pack_cpp)
+                for core_rel in ["core/io/file_access_pack.cpp", "core/variant_call.cpp"]:
+                    core_dst = target / core_rel
+                    core_dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(engine / core_rel, core_dst)
             else:
                 with zipfile.ZipFile(archive) as z:
                     for name in z.namelist():
                         relative = name.removeprefix("godot-3.6.3-stable/")
-                        if (relative.startswith(("platform/iphone/", "drivers/", "modules/")) or relative == "core/io/file_access_pack.cpp") and not name.endswith("/"):
+                        if (relative.startswith(("platform/iphone/", "drivers/", "modules/")) or relative in ("core/io/file_access_pack.cpp", "core/variant_call.cpp")) and not name.endswith("/"):
                             destination = target / relative
                             destination.parent.mkdir(parents=True, exist_ok=True)
                             destination.write_bytes(z.read(name))
             tool = module("patch_godot3")
             metadata = tool.patch(target)
             self.assertIn("!(ver_major == 3 && ver_minor == 7)", (target / "core/io/file_access_pack.cpp").read_text())
+            self.assertNotIn("#ifdef DEBUG_ENABLED\n\t\tif (!E) {\n\t\t\tr_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;", (target / "core/variant_call.cpp").read_text())
             self.assertIn("GP3GodotView", metadata["objc_names"])
             self.assertIn("GP3GodotViewDelegate", metadata["objc_names"])
             self.assertTrue((target / "modules/player_tools/player_tools.cpp").is_file())

@@ -107,6 +107,8 @@ enum RuntimeSelection {
     static func unbundledNativeFiles(for game: Game) -> [String] {
         let fmodBundled = Bundle.main.object(forInfoDictionaryKey: "HollowFmodRuntime") != nil
         return (game.pack.nativeFiles ?? []).filter { path in
+            if PackInfo.isWindowsSteamAPI(path) { return false }
+            if game.pack.major == 4 && PackInfo.isGodotSteamExtension(path) { return false }
             let lower = path.lowercased()
             return !(game.pack.major == 4 && (lower.hasSuffix("/limboai.gdextension") ||
                 lower.hasSuffix("/sentry.gdextension") ||

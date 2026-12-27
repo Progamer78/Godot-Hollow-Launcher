@@ -361,12 +361,15 @@ struct PlayerRoot: View {
                     }.disabled(busy || game.isOffloaded || RuntimeSelection.problem(for: game) != nil)
                 }
                 Text(RuntimeSelection.problem(for: game) ?? "Candidate for Godot \(game.pack.major == 3 ? "3.6.3" : "4.7.2"). Execution compatibility is checked by the engine.")
-                if game.pack.major == 4 && game.pack.steamStartup == true {
+                if game.pack.usesOfflineSteam {
                     Label("Offline Steam compatibility · single-player", systemImage: "person")
                     Text("Steam multiplayer, achievements and online leaderboards are unavailable. Choose the game's single-player mode.").font(.caption)
                 }
                 if let nativeFiles = game.pack.nativeFiles, !nativeFiles.isEmpty {
                     Text("Native descriptors in this pack: \(nativeFiles.joined(separator: ", "))").font(.caption)
+                    if nativeFiles.contains(where: PackInfo.isWindowsSteamAPI) {
+                        Text("Hollow skips the Windows Steam API library on iOS.").font(.caption).foregroundColor(.secondary)
+                    }
                     if game.pack.major == 4 && nativeFiles.contains(where: { $0.lowercased().hasSuffix("/limboai.gdextension") }) {
                         Text("LimboAI is built into this player. The pack's external library is not loaded.").font(.caption).foregroundColor(.secondary)
                     }
@@ -618,7 +621,7 @@ struct PlayerRoot: View {
                     setenv("HOLLOW_SPINE_VERSION", info.major == 4 ? (game.spineRuntime ?? "auto") : "none", 1)
                     let started: UIViewController? = try PlayerRuntime.startPack(
                         library.packURL(game).path, savePath: library.saveURL(game).path, contentPath: content.path,
-                        offlineSteam: info.steamStartup == true, legacyGDScript: info.major == 4 && info.minor <= 1,
+                        offlineSteam: info.usesOfflineSteam, legacyGDScript: info.major == 4 && info.minor <= 1,
                         renderer: game.renderer, engineMajor: Int(info.major), orientation: game.displayOrientation)
                     guard let controller = started else { throw PackError.invalid("The runtime did not create a game view.") }
                     session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio(), safeLaunch: clean, shaderWarmup: shaderWarmup)

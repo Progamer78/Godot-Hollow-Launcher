@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 public partial class Main : Node2D
 {
@@ -12,9 +13,23 @@ public partial class Main : Node2D
     private bool metadataReentryPassed;
     private bool graphics;
 
+    [DllImport("steam_api64", EntryPoint = "SteamAPI_Init", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool SteamInit();
+
+    [DllImport(@"runtimes\win-x64\native\StEaM_API64.DlL", EntryPoint = "SteamAPI_InitFlat", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int SteamInitFlat(IntPtr errorMessage);
+
+    [DllImport("steam_api64", EntryPoint = "SteamAPI_RunCallbacks", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void SteamRunCallbacks();
+
     public override void _Ready()
     {
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
+        if (SteamInit() || SteamInitFlat(IntPtr.Zero) != 2)
+            throw new Exception("Steam startup calls should report that the client is unavailable");
+        SteamRunCallbacks();
+        GD.Print("HOLLOW_UNAVAILABLE_STEAM_PASS");
         using (var animation = new Animation())
         {
             LegacyApiCalls.WriteAnimationLength(animation, 0.75f);
