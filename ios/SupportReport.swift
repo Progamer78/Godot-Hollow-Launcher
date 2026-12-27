@@ -13,7 +13,9 @@ private struct NativeCompatibilityNote {
         Self(title: "OpenXR", markers: ["openxr"], detail: "Hollow answers capability checks with unavailable on iOS."),
         Self(title: "Steam", markers: ["godotsteam", "steamworks", "steam"], detail: "Some Godot 4 exports can use the offline adapter. Online services remain unavailable."),
         Self(title: "GoZen / FFmpeg", markers: ["gozen", "audiostreamffmpeg"], detail: "The compatibility classes are present in Godot 4. Playback and decoding remain unavailable."),
-        Self(title: "LimboAI", markers: ["limboai", "btplayer"], detail: "Godot 4 bundles LimboAI. The original desktop library is not loaded.")
+        Self(title: "LimboAI", markers: ["limboai", "btplayer"], detail: "Godot 4 bundles LimboAI. The original desktop library is not loaded."),
+        Self(title: "Sentry", markers: ["sentry"], detail: "Crash reporting is disabled on iOS; the desktop library is not loaded."),
+        Self(title: "FMOD", markers: ["fmod"], detail: Bundle.main.object(forInfoDictionaryKey: "HollowFmodRuntime") != nil ? "Godot 4 includes statically linked FMOD iOS audio. The desktop library is not loaded." : "FMOD audio is not included in this build. The desktop library is not loaded.")
     ]
 
     static func find(references: [String]) -> [Self] {

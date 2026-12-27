@@ -62,10 +62,23 @@ static bool portable_il(const Vector<uint8_t> &bytes) {
 	return false;
 }
 
+static bool pure_native_image(const Vector<uint8_t> &bytes) {
+	// Identify pure native binaries (e.g. steam_api64.dll) that carry no CLI/IL
+	// header. They are never loaded; skipping them avoids aborting managed boot.
+	if (bytes.size() < 128 || bytes[0] != 'M' || bytes[1] != 'Z') return false;
+	uint32_t pe = pe_u32(bytes, 60);
+	if (pe > uint32_t(bytes.size() - 24) || pe_u32(bytes, pe) != 0x4550) return false;
+	uint32_t opt = pe + 24, opt_size = pe_u16(bytes, pe + 20);
+	if (opt_size < 2 || opt_size > bytes.size() - opt) return false;
+	uint32_t directories = pe_u16(bytes, opt) == 0x20b ? 112 : pe_u16(bytes, opt) == 0x10b ? 96 : 0;
+	if (!directories || opt_size < directories + 15 * 8 || pe_u32(bytes, opt + directories - 4) < 15) return false;
+	return pe_u32(bytes, opt + directories + 14 * 8) == 0;
+}
+
 static bool windows_runtime_component(const String &name) {
 	// Standard self-contained .NET exports carry the Windows CLR, GC, JIT,
 	// host and debugging binaries. The trusted iOS Mono runtime replaces them.
-	const char *components[] = { "clretwrc.dll", "clrgc.dll", "clrjit.dll", "coreclr.dll", "hostfxr.dll", "hostpolicy.dll", "mscordaccore.dll", "mscordbi.dll", "mscorrc.dll", "msquic.dll", "system.globalization.native.dll", "system.io.compression.native.dll", "system.native.dll", "system.net.security.native.dll", "system.security.cryptography.native.apple.dll", "system.security.cryptography.native.openssl.dll" };
+	const char *components[] = { "clretwrc.dll", "clrgc.dll", "clrgcexp.dll", "clrjit.dll", "coreclr.dll", "hostfxr.dll", "hostpolicy.dll", "mscordaccore.dll", "mscordbi.dll", "mscorrc.dll", "msquic.dll", "system.globalization.native.dll", "system.io.compression.native.dll", "system.native.dll", "system.net.security.native.dll", "system.security.cryptography.native.apple.dll", "system.security.cryptography.native.openssl.dll" };
 	for (const char *component : components) { if (name == component) return true; }
 	return (name.begins_with("mscordaccore_") || name.begins_with("microsoft.diasymreader.native.")) && name.ends_with(".dll");
 }
@@ -140,6 +153,10 @@ int hollow_dotnet_initialize(const char *, const char *, int, const char **, con
 		const uint64_t length = input->get_length();
 		Vector<uint8_t> bytes = input->get_buffer(length);
 		ERR_FAIL_COND_V_MSG(uint64_t(bytes.size()) != length, -1, "Could not read the complete managed game dependency: " + name);
+		if (name != assembly + ".dll" && pure_native_image(bytes)) {
+			print_line("HOLLOW_DOTNET: Skipping non-managed native library: " + name);
+			continue;
+		}
 		ERR_FAIL_COND_V_MSG(!portable_il(bytes), -1, "Unsupported native, mixed-mode or ReadyToRun game dependency: " + name);
 		total += bytes.size();
 		ERR_FAIL_COND_V(++count > 128 || total > 128 * 1024 * 1024, -1);

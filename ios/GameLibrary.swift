@@ -104,9 +104,13 @@ struct Game: Codable, Identifiable {
 
 enum RuntimeSelection {
     static func unbundledNativeFiles(for game: Game) -> [String] {
-        (game.pack.nativeFiles ?? []).filter { path in
-            !(game.pack.major == 4 && (path.lowercased().hasSuffix("/limboai.gdextension") ||
-                (game.pack.requiresDotnet == true && path.hasPrefix(".godot/mono/publish/") && path.lowercased().hasSuffix(".dll"))))
+        let fmodBundled = Bundle.main.object(forInfoDictionaryKey: "HollowFmodRuntime") != nil
+        return (game.pack.nativeFiles ?? []).filter { path in
+            let lower = path.lowercased()
+            return !(game.pack.major == 4 && (lower.hasSuffix("/limboai.gdextension") ||
+                lower.hasSuffix("/sentry.gdextension") ||
+                (fmodBundled && lower.hasSuffix("/fmod.gdextension")) ||
+                (game.pack.requiresDotnet == true && path.hasPrefix(".godot/mono/publish/") && lower.hasSuffix(".dll"))))
         }
     }
     static func problem(for game: Game) -> String? {

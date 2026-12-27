@@ -41,7 +41,16 @@ def tokenizer(engine):
 
 def builtin_extension(engine):
     manager = engine / "core/extension/gdextension_manager.cpp"
-    replace(manager, '#include "core/config/engine.h"', '#include "core/config/engine.h"\n#include "modules/modules_enabled.gen.h"')
+    config = engine / "core/extension/hollow_fmod_config.gen.h"
+    if not config.exists():
+        config.write_text("#pragma once\n// Generated default; overwritten when FMOD is staged.\n", encoding="utf-8", newline="\n")
+    replace(manager, '#include "core/config/engine.h"',
+            '#include "core/config/engine.h"\n'
+            '#include "core/extension/hollow_fmod_config.gen.h"\n'
+            '#include "modules/modules_enabled.gen.h"\n'
+            '#ifdef HOLLOW_FMOD_ENABLED\n'
+            'extern "C" GDExtensionBool fmod_library_init(GDExtensionInterfaceGetProcAddress p_get_proc_address, GDExtensionClassLibraryPtr p_library, GDExtensionInitialization *r_initialization);\n'
+            '#endif')
     replace(manager, '\t\tif (!s.is_empty()) {\n\t\t\tLoadStatus err = load_extension(s);',
             '\t\tif (!s.is_empty()) {\n'
             '#ifdef MODULE_LIMBOAI_ENABLED\n'
@@ -51,6 +60,21 @@ def builtin_extension(engine):
             '#endif\n'
             '\t\t\tif (s == "res://gozen.gdextension" || s.ends_with("/gozen.gdextension")) {\n'
             '\t\t\t\tprint_line("Godot Player: GoZen native video extension is unavailable; imported library is not loaded.");\n'
+            '\t\t\t\tcontinue;\n\t\t\t}\n'
+            '\t\t\tif (s == "res://addons/sentry/sentry.gdextension" || s.ends_with("/sentry.gdextension")) {\n'
+            '\t\t\t\tprint_line("Godot Player: Sentry crash reporting extension is unavailable; imported library is not loaded.");\n'
+            '\t\t\t\tcontinue;\n\t\t\t}\n'
+            '\t\t\tif (s == "res://addons/fmod/fmod.gdextension" || s.ends_with("/fmod.gdextension")) {\n'
+            '#ifdef HOLLOW_FMOD_ENABLED\n'
+            '\t\t\t\tprint_line("Godot Player: FMOD supplied by built-in static extension; imported library is not loaded.");\n'
+            '\t\t\t\tRef<GDExtensionFunctionLoader> fmod_loader;\n'
+            '\t\t\t\tfmod_loader.instantiate();\n'
+            '\t\t\t\tfmod_loader->set_initialization_function(&fmod_library_init);\n'
+            '\t\t\t\tLoadStatus fmod_err = load_extension_with_loader(s, fmod_loader);\n'
+            '\t\t\t\tERR_CONTINUE_MSG(fmod_err == LOAD_STATUS_FAILED, vformat("Error loading built-in FMOD extension: \'%s\'.", s));\n'
+            '#else\n'
+            '\t\t\t\tprint_line("Godot Player: FMOD native audio is not bundled in this build; imported library is not loaded.");\n'
+            '#endif\n'
             '\t\t\t\tcontinue;\n\t\t\t}\n'
             '\t\t\tLoadStatus err = load_extension(s);')
 

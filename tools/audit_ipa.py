@@ -46,10 +46,13 @@ def audit(path):
                 if len(archive.read(app + notice)) < 10: raise RuntimeError('Missing Mono runtime notice')
             if b'HOLLOW_DOTNET:' not in archive.read(app + info['CFBundleExecutable']):
                 raise RuntimeError('Managed resources were packaged without the native interpreter host')
+        fmod = info.get('HollowFmodRuntime')
+        if fmod:
+            if not str(fmod).startswith('2.03.'): raise RuntimeError('Unexpected bundled FMOD version: ' + str(fmod))
         bundled_packs = [name for name in names if name.startswith(app) and name.lower().endswith('.pck') and archive.getinfo(name).file_size > 0]
         if bundled_packs: raise RuntimeError('Unexpected bundled game PCK; launcher must select the imported main project')
         if archive.testzip() is not None: raise RuntimeError('IPA CRC check failed')
-        return {'app_arm64_bytes':host,'godot3_arm64_bytes':guest,'dotnet_runtime':dotnet or 'none','bundled_games':0,'package_checks':'passed','device_execution':'not established by package checks'}
+        return {'app_arm64_bytes':host,'godot3_arm64_bytes':guest,'dotnet_runtime':dotnet or 'none','fmod_runtime':fmod or 'none','bundled_games':0,'package_checks':'passed','device_execution':'not established by package checks'}
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)

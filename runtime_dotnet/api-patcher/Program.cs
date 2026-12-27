@@ -43,6 +43,7 @@ foreach (var reference in args.Skip(2))
         throw new InvalidOperationException("Expected the official unsigned GodotSharp 4.6.1 reference");
     Console.WriteLine("HOLLOW_LEGACY_API: added " + NumericApiCompatibility.Add(module, historical.MainModule) + " numeric compatibility overloads");
 }
+Console.WriteLine("HOLLOW_LEGACY_API: added " + AnimationPlayerCompatibility.Add(module) + " AnimationPlayer string compatibility overloads");
 assembly.Write(args[1]);
 File.Copy(helperPath, Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[1]))!, "Hollow.MetadataBridge.dll"), overwrite: true);
 Console.WriteLine("HOLLOW_METADATA_API: adapted four trusted metadata factories; game assemblies unchanged");

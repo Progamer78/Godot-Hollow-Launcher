@@ -243,11 +243,11 @@ enum PCKInspector {
         if let example = dotnetExample {
             if major == 4 && allowDotnet {
                 guard hasManagedAssembly || externalAssembly else { throw PackError.invalid("This C# export keeps its compiled game assembly outside the PCK. Import the complete game ZIP including its data_ folder, or use a complete Android APK.") }
-            } else if major == 3 && flags & 1 == 0 && encryptedFiles.isEmpty && encryptedScripts == 0 &&
-                        (try optionalGodot3CSharp(file, csAssets: csAssets, monoPublish: monoPublish,
-                                                  settings: [binarySettings, textSettings].compactMap { $0 },
-                                                  resources: resourceAssets,
-                                                  scripts: compiledScripts.map { ($0, true) } + textScripts.map { ($0, false) })) {
+            } else if major == 3 && flags & 1 == 0 && encryptedFiles.isEmpty && encryptedScripts == 0,
+                      try optionalGodot3CSharp(file, csAssets: csAssets, monoPublish: monoPublish,
+                                               settings: [binarySettings, textSettings].compactMap { $0 },
+                                               resources: resourceAssets,
+                                               scripts: compiledScripts.map { ($0, true) } + textScripts.map { ($0, false) }) {
                 skippedOptionalDotnet = true
             } else {
                 throw PackError.unsupportedRuntime("This game requires C#/.NET (\(example)). Its managed runtime is not included in this build of Hollow. Windows .NET DLLs cannot be launched by the bundled GDScript runtime.")
