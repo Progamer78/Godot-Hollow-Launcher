@@ -15,6 +15,7 @@ struct Game: Codable, Identifiable {
     var offloaded: Bool?
     var isOffloaded: Bool { offloaded == true }
     var allowNativeFallback: Bool?
+    var spineRuntime: String?
     var orientation: String?
     var favorite: Bool?
     var collection: String?
@@ -540,7 +541,7 @@ final class GameLibrary: ObservableObject {
         var previous = Game(id: UUID(), name: String(original.displayName.prefix(95)) + " (Previous Version)", pack: original.pack)
         previous.runtime = original.runtime; previous.renderer = original.renderer; previous.orientation = original.orientation
         previous.controlProfile = original.controls; previous.showControls = original.showControls; previous.frameLimit = original.frameLimit
-        previous.allowNativeFallback = original.allowNativeFallback; previous.importReceipt = original.importReceipt
+        previous.allowNativeFallback = original.allowNativeFallback; previous.spineRuntime = original.spineRuntime; previous.importReceipt = original.importReceipt
         previous.notes = original.notes; previous.savedCheats = original.savedCheats
         previous.importNote = "Preserved before replacing ‘\(original.displayName)’. This copy has independent saves."
         do {

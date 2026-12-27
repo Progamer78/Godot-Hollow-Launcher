@@ -49,10 +49,17 @@ def audit(path):
         fmod = info.get('HollowFmodRuntime')
         if fmod:
             if not str(fmod).startswith('2.03.'): raise RuntimeError('Unexpected bundled FMOD version: ' + str(fmod))
+        spine = info.get('HollowSpineRuntime')
+        if spine == '4.2, 4.3':
+            for fw_name in ['HollowSpine42.framework', 'HollowSpine43.framework']:
+                spine_fw = app + 'Frameworks/' + fw_name + '/'
+                image(spine_fw, plistlib.loads(archive.read(spine_fw + 'Info.plist')), 6)
+                if len(archive.read(spine_fw + 'SPINE-RUNTIMES-LICENSE.txt')) < 10:
+                    raise RuntimeError('Missing Spine license in ' + fw_name)
         bundled_packs = [name for name in names if name.startswith(app) and name.lower().endswith('.pck') and archive.getinfo(name).file_size > 0]
         if bundled_packs: raise RuntimeError('Unexpected bundled game PCK; launcher must select the imported main project')
         if archive.testzip() is not None: raise RuntimeError('IPA CRC check failed')
-        return {'app_arm64_bytes':host,'godot3_arm64_bytes':guest,'dotnet_runtime':dotnet or 'none','fmod_runtime':fmod or 'none','bundled_games':0,'package_checks':'passed','device_execution':'not established by package checks'}
+        return {'app_arm64_bytes':host,'godot3_arm64_bytes':guest,'dotnet_runtime':dotnet or 'none','fmod_runtime':fmod or 'none','spine_runtime':spine or 'none','bundled_games':0,'package_checks':'passed','device_execution':'not established by package checks'}
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)

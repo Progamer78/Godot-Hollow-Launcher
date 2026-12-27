@@ -235,7 +235,12 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
 #ifdef MODULE_SPINE_GODOT_ENABLED
     print_line("Godot Player: bundled Spine runtime = " SPINE_VERSION_STRING);
 #else
-    print_line("Godot Player: Spine runtime is not bundled");
+    NSString *bundledSpine = [NSBundle.mainBundle objectForInfoDictionaryKey:@"HollowSpineRuntime"];
+    if (bundledSpine && ![bundledSpine isEqualToString:@"none"]) {
+        print_line("Godot Player: bundled Spine frameworks = " + String::utf8([bundledSpine UTF8String]));
+    } else {
+        print_line("Godot Player: Spine runtime is not bundled");
+    }
 #endif
     print_line(String("Godot Player: SpineSprite registered = ") + (ClassDB::class_exists("SpineSprite") ? "yes" : "no"));
     print_line(String("Godot Player: built-in LimboAI BTPlayer registered = ") + (ClassDB::class_exists("BTPlayer") ? "yes" : "no"));
@@ -275,8 +280,10 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     if ([text containsString:@"Binary GDScript"] || [text containsString:@"Unsupported binary GDScript tokenizer"]) {
         reason = @"This game's compiled scripts could not be read by the runtime. See player.log for the script format or parsing error.";
     } else if ([text containsString:@"Spine"] && ([text containsString:@"Cannot get class 'Spine"] || [text containsString:@"Could not find type \"Spine"] || [text containsString:@"SpineSkeletonDataResource' is not"])) {
-        reason = ClassDB::class_exists("SpineSprite")
-            ? @"The game's Spine animation resources could not load. Its exported Spine version may differ from the version bundled in this player."
+        NSString *bundledSpine = [NSBundle.mainBundle objectForInfoDictionaryKey:@"HollowSpineRuntime"];
+        BOOL hasSpine = ClassDB::class_exists("SpineSprite") || (bundledSpine && ![bundledSpine isEqualToString:@"none"]);
+        reason = hasSpine
+            ? @"The game's Spine animation resources could not load. Its exported Spine version may differ from the active version; try choosing 4.2 or 4.3 in the game's Launch settings."
             : @"This game requires the Spine animation runtime, which is not included in this player build. Changing the renderer cannot add the missing animation classes.";
     }
     return [reason stringByAppendingString:@" See player.log in the game's save folder for details. Close the app from the app switcher and reopen it before trying another game."];

@@ -465,6 +465,16 @@ struct PlayerRoot: View {
                     }.padding(.vertical, 4)
                 }
                 if game.pack.major == 4 {
+                    Picker("Spine runtime", selection: Binding(get: { game.spineRuntime ?? "auto" }, set: { value in
+                        var updated = library.games.first { $0.id == game.id } ?? game
+                        updated.spineRuntime = value == "auto" ? nil : value
+                        library.update(updated)
+                    })) {
+                        Text("Automatic").tag("auto")
+                        Text("4.2").tag("4.2")
+                        Text("4.3").tag("4.3")
+                        Text("Off").tag("none")
+                    }
                     Toggle("Match asset paths ignoring case on a miss", isOn: gameOption(game, \.ignorePackPathCase, default: false))
                     let scaling = gameOption(game, \.scale3D, default: 1)
                     Toggle("Override 3D resolution", isOn: Binding(get: { game.scale3D != nil }, set: { enabled in
@@ -605,6 +615,7 @@ struct PlayerRoot: View {
                     guard PlayerRuntime.configureScriptKey(try library.scriptKey(game)) else { throw PackError.invalid("Close the app from the app switcher and reopen it before retrying a launch or starting another game.") }
                     PlayerRuntime.configureController(game.controls.controller?.enabled == true)
                     setenv("HOLLOW_IGNORE_PACK_PATH_CASE", game.ignorePackPathCase == true && info.major == 4 ? "1" : "0", 1)
+                    setenv("HOLLOW_SPINE_VERSION", info.major == 4 ? (game.spineRuntime ?? "auto") : "none", 1)
                     let started: UIViewController? = try PlayerRuntime.startPack(
                         library.packURL(game).path, savePath: library.saveURL(game).path, contentPath: content.path,
                         offlineSteam: info.steamStartup == true, legacyGDScript: info.major == 4 && info.minor <= 1,

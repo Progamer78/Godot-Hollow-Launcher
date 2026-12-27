@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       spine_runtime:
-        description: 'Bundled Spine version (must match game assets; separate Spine Runtimes license applies)'
+        description: 'Bundled Spine version (dual ships isolated 4.2 + 4.3 frameworks for Godot 4 and 4.3 for Godot 3)'
         type: choice
-        default: '4.2'
-        options: ['4.2', '4.1', '4.3', 'none']
+        default: 'dual'
+        options: ['dual', '4.2', '4.3', '4.1', 'none']
       fmod_runtime:
         description: 'Optional FMOD 2.03.16 iOS audio (auto uses FMOD_USER/FMOD_PASSWORD or FMOD_IOS_DMG_URL secrets)'
         type: choice
@@ -45,7 +45,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
-      SPINE_RUNTIME: ${{ inputs.spine_runtime || '4.2' }}
+      SPINE_RUNTIME: ${{ inputs.spine_runtime || 'dual' }}
       FMOD_RUNTIME: ${{ inputs.fmod_runtime || 'auto' }}
     steps:
       - uses: actions/checkout@v4
@@ -99,10 +99,14 @@ jobs:
           import os
           from tools.prepare_spine import REVISIONS
           version = os.environ['SPINE_RUNTIME']
-          if version not in REVISIONS:
+          if version == 'dual':
+              rev = REVISIONS['4.3']
+          elif version in REVISIONS:
+              rev = REVISIONS[version]
+          else:
               raise SystemExit('Unsupported Spine runtime selection')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write('revision=' + REVISIONS[version] + '\n')
+              out.write('revision=' + rev + '\n')
           print('Selected bundled Spine runtime:', version)
           PY
       - name: Checkout isolated Godot 3 runtime source
@@ -126,9 +130,15 @@ jobs:
             spine-godot/spine_godot
             spine-cpp
       - name: Stage bundled animation runtime
+        if: env.SPINE_RUNTIME != 'dual'
         run: python3 tools/prepare_spine.py .cache/godot-source .cache/spine-runtimes --version "$SPINE_RUNTIME"
       - name: Stage Godot 3 animation runtime
-        run: python3 tools/prepare_spine.py .cache/godot3-source .cache/spine-runtimes --version "$SPINE_RUNTIME" --engine-major 3 --report build/spine3-build.json --notice build/SPINE3-RUNTIMES-LICENSE.txt
+        run: |
+          if [ "$SPINE_RUNTIME" = 'dual' ]; then
+            python3 tools/prepare_spine.py .cache/godot3-source .cache/spine-runtimes --version 4.3 --engine-major 3 --report build/spine3-build.json --notice build/SPINE3-RUNTIMES-LICENSE.txt
+          else
+            python3 tools/prepare_spine.py .cache/godot3-source .cache/spine-runtimes --version "$SPINE_RUNTIME" --engine-major 3 --report build/spine3-build.json --notice build/SPINE3-RUNTIMES-LICENSE.txt
+          fi
       - name: Checkout trusted LimboAI runtime source
         uses: actions/checkout@v4
         with:
@@ -155,6 +165,75 @@ jobs:
           python3 -m unittest discover -s tests -v
       - name: Stage legacy script compatibility and built-in AI runtime
         run: python3 tools/prepare_compatibility.py .cache/godot-source .cache/limboai
+      - name: Restore dual Spine extension frameworks cache
+        id: spine_ext_cache
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only
+        uses: actions/cache/restore@v4
+        with:
+          path: build/spine-extensions
+          key: ${{ runner.os }}-${{ runner.arch }}-hollow-spine-dual-v1-${{ steps.toolchain.outputs.fingerprint }}-5cb78e77-175a1e05-${{ hashFiles('tools/prepare_spine_extensions.py') }}
+      - name: Checkout Spine 4.2 source for dual framework build
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: EsotericSoftware/spine-runtimes
+          ref: 5cb78e77d3711ddcd80c7bd043bb11cf70fcc88c
+          path: .cache/spine-4.2
+          persist-credentials: false
+          sparse-checkout: |
+            spine-godot
+            spine-cpp
+      - name: Checkout godot-cpp 4.2 for Spine 4.2 extension
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: godotengine/godot-cpp
+          ref: '4.2'
+          path: .cache/godot-cpp-4.2
+          persist-credentials: false
+      - name: Checkout Spine 4.3 source for dual framework build
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: EsotericSoftware/spine-runtimes
+          ref: 175a1e05073a406f305bde2621c065b8c2256c42
+          path: .cache/spine-4.3
+          persist-credentials: false
+          sparse-checkout: |
+            spine-godot
+            spine-cpp
+      - name: Checkout godot-cpp 4.3 for Spine 4.3 extension
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: godotengine/godot-cpp
+          ref: '4.3'
+          path: .cache/godot-cpp-4.3
+          persist-credentials: false
+      - name: Build dual Spine 4.2 and 4.3 dynamic iOS frameworks
+        id: spine_ext_build
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          python3 -m venv .cache/spine-scons-env
+          .cache/spine-scons-env/bin/pip install scons==4.10.1
+          python3 tools/prepare_spine_extensions.py build build/spine-extensions \
+            --spine42 .cache/spine-4.2 --godot-cpp42 .cache/godot-cpp-4.2 \
+            --spine43 .cache/spine-4.3 --godot-cpp43 .cache/godot-cpp-4.3 \
+            --scons .cache/spine-scons-env/bin/scons 2>&1 | tee build/spine-dual-compile.log
+      - name: Save dual Spine extension frameworks cache
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only && steps.spine_ext_cache.outputs.cache-hit != 'true' && steps.spine_ext_build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: build/spine-extensions
+          key: ${{ steps.spine_ext_cache.outputs.cache-primary-key }}
+      - name: Configure Godot 4 for dual Spine extension frameworks
+        if: env.SPINE_RUNTIME == 'dual' && !inputs.preflight_only
+        run: |
+          python3 tools/prepare_spine_extensions.py configure .cache/godot-source
+          cp build/spine-extensions/HollowSpine42.framework/SPINE-RUNTIMES-LICENSE.txt build/SPINE42-RUNTIMES-LICENSE.txt
+          cp build/spine-extensions/HollowSpine43.framework/SPINE-RUNTIMES-LICENSE.txt build/SPINE43-RUNTIMES-LICENSE.txt
+          cp build/spine-extensions/manifest.json build/spine-build.json
       - name: Check optional FMOD 2.03.16 iOS configuration
         id: fmod_select
         env:
@@ -179,8 +258,15 @@ jobs:
               out.write(f'enabled={str(enabled).lower()}\n')
           print('FMOD 2.03.16 build enabled:', enabled)
           PY
-      - name: Checkout FMOD GDExtension source
+      - name: Restore optional FMOD 2.03.16 runtime cache
+        id: fmod_cache
         if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only
+        uses: actions/cache/restore@v4
+        with:
+          path: build/fmod-runtime
+          key: ${{ runner.os }}-${{ runner.arch }}-hollow-fmod-2.03.16-v1-${{ steps.toolchain.outputs.fingerprint }}-9c58e89bb83ca4ca215d5e86222f4293471313b5-${{ hashFiles('tools/prepare_fmod.py') }}
+      - name: Checkout FMOD GDExtension source
+        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: utopia-rise/fmod-gdextension
@@ -189,7 +275,8 @@ jobs:
           submodules: true
           persist-credentials: false
       - name: Build optional FMOD 2.03.16 static iOS extension
-        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only
+        id: fmod_build
+        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit != 'true'
         env:
           FMOD_USER: ${{ secrets.FMOD_USER }}
           FMOD_PASSWORD: ${{ secrets.FMOD_PASSWORD || secrets.FMOD_PASS }}
@@ -242,6 +329,22 @@ jobs:
           PY
           python3 tools/prepare_fmod.py stage .cache/godot-source .cache/fmod-gdextension build/fmod-runtime --dmg .cache/fmodstudioapi20316ios-installer.dmg --scons .cache/fmod-scons-env/bin/scons 2>&1 | tee build/fmod-compile.log
           rm -f .cache/fmodstudioapi20316ios-installer.dmg
+      - name: Save optional FMOD 2.03.16 runtime cache
+        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit != 'true' && steps.fmod_build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: build/fmod-runtime
+          key: ${{ steps.fmod_cache.outputs.cache-primary-key }}
+      - name: Enable cached FMOD 2.03.16 header
+        if: steps.fmod_select.outputs.enabled == 'true' && !inputs.preflight_only && steps.fmod_cache.outputs.cache-hit == 'true'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          cfg = Path('.cache/godot-source/core/extension/hollow_fmod_config.gen.h')
+          cfg.parent.mkdir(parents=True, exist_ok=True)
+          cfg.write_text('#pragma once\n#define HOLLOW_FMOD_ENABLED 1\n', encoding='utf-8', newline='\n')
+          print('Enabled cached FMOD 2.03.16 runtime header.')
+          PY
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
@@ -332,7 +435,7 @@ jobs:
             bin/obj/modules/libmodule_player_tools.ios.template_release.arm64.a \
             bin/obj/modules/libmodule_limboai.ios.template_release.arm64.a \
             2>&1 | tee ../../build/compatibility-compile.log
-          if [ "$SPINE_RUNTIME" != 'none' ]; then
+          if [ "$SPINE_RUNTIME" != 'none' ] && [ "$SPINE_RUNTIME" != 'dual' ]; then
             # Compile the new dependency first, reusing its objects below.
             ../scons-env/bin/scons "${runtime_flags[@]}" \
               bin/obj/modules/libmodule_spine_godot.ios.template_release.arm64.a \
@@ -349,7 +452,9 @@ jobs:
         if: ${{ !inputs.preflight_only }}
         run: |
           spine_notice=()
-          if [ "$SPINE_RUNTIME" != 'none' ]; then
+          if [ "$SPINE_RUNTIME" = 'dual' ]; then
+            spine_notice=(--spine-license-42 build/SPINE42-RUNTIMES-LICENSE.txt --spine-license-43 build/SPINE43-RUNTIMES-LICENSE.txt)
+          elif [ "$SPINE_RUNTIME" != 'none' ]; then
             spine_notice=(--spine-license build/SPINE-RUNTIMES-LICENSE.txt)
           fi
           python3 tools/prepare_xcode.py build/ios .cache/godot-source/bin/libgodot.ios.template_release.arm64.a "${spine_notice[@]}" --compatibility-license build/COMPATIBILITY-LICENSES.txt --spine-version "$SPINE_RUNTIME"
@@ -374,6 +479,9 @@ jobs:
           mkdir -p build/package/Payload
           cp -R build/ios/player.xcarchive/Products/Applications/*.app build/package/Payload/
           python3 tools/install_godot3_framework.py build/package/Payload build/runtime3/Godot3Runtime.framework
+          if [ "$SPINE_RUNTIME" = 'dual' ]; then
+            python3 tools/prepare_spine_extensions.py install build/package/Payload build/spine-extensions
+          fi
           python3 tools/install_dotnet_runtime.py install build/package/Payload build/dotnet-runtime/stage.json
           cd build/package
           zip -qr ../GodotPlayer-unsigned.ipa Payload

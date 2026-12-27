@@ -103,7 +103,7 @@ def run(output, simulator=None):
     files = ["ios/ToolModels.swift", "ios/PinnedHUD.swift", "ios/HollowDestination.swift", "ios/ControllerProfile.swift", "ios/ControllerInput.swift", "ios/ControlProfile.swift", "ios/GameInput.swift", "ios/InputViews.swift", "ios/KeyboardInput.swift", "ios/Joystick.swift", "tests/input-ui/LifetimeAudit.swift", "tests/input-ui/main.swift"]
     subprocess.run(["xcrun", "--sdk", "iphonesimulator", "swiftc", "-swift-version", "5", "-parse-as-library",
                     "-sdk", sdk, "-target", f"{arch}-apple-ios15.0-simulator",
-                    *[str(ROOT / file) for file in files], "-o", str(app / "InputSmoke")], check=True, timeout=120)
+                    *[str(ROOT / file) for file in files], "-o", str(app / "InputSmoke")], check=True, timeout=300)
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, timeout=30)
     context = booted_iphone("GodotPlayerInputSmoke") if simulator is None else nullcontext(simulator)
     with context as (device, runtime):

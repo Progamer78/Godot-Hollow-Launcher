@@ -7,7 +7,7 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare(export, library, spine_license=None, compatibility_license=None, spine_version=None):
+def prepare(export, library, spine_license=None, compatibility_license=None, spine_version=None, spine_licenses=None):
     notices = [
         ("GodotEngineNotices", (ROOT / "licenses/GODOT-LICENSE.txt").read_text(encoding="utf-8") + "\n" +
          (ROOT / "licenses/GODOT-COPYRIGHT.txt").read_text(encoding="utf-8")),
@@ -17,6 +17,12 @@ def prepare(export, library, spine_license=None, compatibility_license=None, spi
         if "Spine Runtimes License Agreement" not in license_text:
             raise RuntimeError("Missing or invalid Spine runtime license notice.")
         notices.append(("SpineRuntimeNotices", license_text))
+    if spine_licenses:
+        for key, path in spine_licenses:
+            license_text = path.read_text(encoding="utf-8")
+            if "Spine Runtimes License Agreement" not in license_text:
+                raise RuntimeError(f"Missing or invalid Spine runtime license notice: {path}")
+            notices.append((key, license_text))
     if compatibility_license is not None:
         notices.append(("LimboAIRuntimeNotices", compatibility_license.read_text(encoding="utf-8")))
     # The known-working exporter creates this name from player.xcodeproj.
@@ -30,7 +36,7 @@ def prepare(export, library, spine_license=None, compatibility_license=None, spi
     data = plistlib.loads(info.read_bytes())
     data["CFBundleDisplayName"] = "Godot Hollow Launcher"
     data["CFBundleName"] = "Godot Hollow Launcher"
-    data["HollowSpineRuntime"] = spine_version or ("Bundled" if spine_license else "none")
+    data["HollowSpineRuntime"] = "4.2, 4.3" if spine_version == "dual" else (spine_version or ("Bundled" if spine_license else "none"))
     data["MinimumOSVersion"] = "15.0"
     for permission in ["NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSPhotoLibraryUsageDescription"]:
         data.pop(permission, None)
@@ -74,7 +80,12 @@ if __name__ == "__main__":
     parser.add_argument("export", type=Path)
     parser.add_argument("library", type=Path)
     parser.add_argument("--spine-license", type=Path)
+    parser.add_argument("--spine-license-42", type=Path)
+    parser.add_argument("--spine-license-43", type=Path)
     parser.add_argument("--compatibility-license", type=Path)
-    parser.add_argument("--spine-version", choices=["4.1", "4.2", "4.3", "none"])
+    parser.add_argument("--spine-version", choices=["dual", "4.1", "4.2", "4.3", "none"])
     args = parser.parse_args()
-    prepare(args.export.resolve(), args.library.resolve(), args.spine_license, args.compatibility_license, args.spine_version)
+    extras = []
+    if args.spine_license_42: extras.append(("SpineRuntime42Notices", args.spine_license_42))
+    if args.spine_license_43: extras.append(("SpineRuntime43Notices", args.spine_license_43))
+    prepare(args.export.resolve(), args.library.resolve(), args.spine_license, args.compatibility_license, args.spine_version, extras or None)
