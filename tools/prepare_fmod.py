@@ -118,12 +118,33 @@ def prepare(export: Path, stage_path: Path | None) -> None:
         shutil.copy2(src, dest / src.name)
         names.append(src.name)
 
+    stub_src = dest / "hollow_fmod_plugins.c"
+    stub_obj = dest / "hollow_fmod_plugins.o"
+    stub_src.write_text(
+        "#include <stddef.h>\n"
+        "#include <stdint.h>\n"
+        "uint32_t *load_all_fmod_plugins(const void *ios_interface, uint32_t *r_count) {\n"
+        "    (void)ios_interface;\n"
+        "    if (r_count) { *r_count = 0; }\n"
+        "    return NULL;\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+    subprocess.run(
+        ["xcrun", "--sdk", "iphoneos", "clang", "-c", "-arch", "arm64", "-isysroot", sdk,
+         "-miphoneos-version-min=15.0", "-O2", str(stub_src), "-o", str(stub_obj)],
+        check=True,
+    )
+
     base = dotnet_cfg.read_text(encoding="utf-8").splitlines()
     out_lines = []
     patched = False
     fmod_flags = (
         ' -Wl,-u,_fmod_library_init'
         ' "$(SRCROOT)/HollowFmod/libGodotFmod.ios.template_release.a"'
+        ' "$(SRCROOT)/HollowFmod/hollow_fmod_plugins.o"'
         ' "$(SRCROOT)/HollowFmod/libfmodstudio_iphoneos.a"'
         ' "$(SRCROOT)/HollowFmod/libfmod_iphoneos.a"'
         ' -framework AudioToolbox -framework AVFoundation -framework CoreAudio'
