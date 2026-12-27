@@ -83,7 +83,7 @@ def build_one(version: str, source: Path, godot_cpp: Path, output: Path, scons: 
     if "Spine Runtimes License Agreement" not in license_text:
         raise RuntimeError(f"Missing Spine {version} license text.")
 
-    dst_cpp = work / "spine-cpp"
+    dst_cpp = work / "spine_godot/spine-cpp"
     if dst_cpp.exists():
         shutil.rmtree(dst_cpp)
     shutil.copytree(cpp, dst_cpp)
