@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
                             contentPath:(NSString *)contentPath
                            offlineSteam:(BOOL)offlineSteam
                       legacyGDScript:(BOOL)legacyGDScript
+                          gameArguments:(NSArray<NSString *> *)gameArguments
                                renderer:(NSString *)renderer
                             engineMajor:(NSInteger)major
                             orientation:(NSString *)orientation

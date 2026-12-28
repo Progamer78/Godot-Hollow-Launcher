@@ -12,6 +12,7 @@
 #import "godot_view_controller.h"
 #import "godot_view_apple_embedded.h"
 #include "drivers/apple_embedded/display_server_apple_embedded.h"
+#include "drivers/apple_embedded/os_apple_embedded.h"
 #include "core/input/input.h"
 #include "core/input/input_event.h"
 #include "core/os/keyboard.h"
@@ -107,7 +108,7 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     }
     controller_override.store(enabled);
 }
-+ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content offlineSteam:(BOOL)offlineSteam legacyGDScript:(BOOL)legacyGDScript renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
++ (UIViewController *)startPack:(NSString *)packPath savePath:(NSString *)savePath contentPath:(NSString *)content offlineSteam:(BOOL)offlineSteam legacyGDScript:(BOOL)legacyGDScript gameArguments:(NSArray<NSString *> *)gameArguments renderer:(NSString *)renderer engineMajor:(NSInteger)major orientation:(NSString *)orientation error:(NSError **)error {
     NSAssert([NSThread isMainThread], @"Godot starts on the main thread");
     NSString *reason = nil;
     if (attempted) reason = @"A runtime has already started. Close the app from the app switcher and reopen it to select a game.";
@@ -195,6 +196,20 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     if (chdir(content.fileSystemRepresentation) != 0) {
         if (error) *error = [NSError errorWithDomain:@"GodotPlayer" code:4 userInfo:@{NSLocalizedDescriptionKey:@"The game's companion files folder became unavailable during startup."}];
         return nil;
+    }
+    List<String> game_args;
+    for (NSString *argument in gameArguments) {
+        game_args.push_back(String::utf8(argument.UTF8String));
+    }
+#ifdef MODULE_MONO_ENABLED
+    if (game_args.is_empty() && String(GLOBAL_GET("application/config/name")) == "Slay the Spire 2" &&
+        ProjectSettings::get_singleton()->has_setting("dotnet/project/assembly_name") &&
+        String(GLOBAL_GET("dotnet/project/assembly_name")) == "sts2") {
+        game_args.push_back("--force-steam=off");
+    }
+#endif
+    if (!game_args.is_empty()) {
+        OS_AppleEmbedded::get_singleton()->append_player_arguments(game_args);
     }
     // Enable only through startup; restore the game's setting after its first
     // frame so frequent game prints do not incur synchronous disk IO forever.

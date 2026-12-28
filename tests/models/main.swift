@@ -19,6 +19,15 @@ let legacy: [String: Any] = [
 let oldManifest = try JSONSerialization.data(withJSONObject: [legacy])
 let decoded = try JSONDecoder().decode([Game].self, from: oldManifest)[0]
 require(decoded.id == id && decoded.controlProfile == nil, "Old library IDs and optional settings must migrate")
+let legacyArguments = try decoded.checkedLaunchArguments()
+require(legacyArguments.isEmpty, "Older library entries use the launch defaults")
+var gameWithArguments = decoded
+gameWithArguments.launchArguments = ["--disable-steam", "--profile", "Local Player"]
+let restoredGameWithArguments = try JSONDecoder().decode(Game.self, from: JSONEncoder().encode(gameWithArguments))
+let restoredArguments = try restoredGameWithArguments.checkedLaunchArguments()
+require(restoredArguments == gameWithArguments.launchArguments, "Game launch arguments retain order and spaces across storage")
+gameWithArguments.launchArguments = ["--disable\0steam"]
+require((try? gameWithArguments.checkedLaunchArguments()) == nil, "Reject embedded nulls before arguments reach native code")
 var profile = decoded.controls
 require(profile.buttons.count == 8, "Legacy buttons should be retained")
 require(Set(profile.buttons.map(\.id)).count == profile.buttons.count, "Buttons must have stable unique IDs")
@@ -74,7 +83,7 @@ native.pack.nativeFiles = ["addons/limboai/bin/limboai.gdextension"]
 require(RuntimeSelection.problem(for: native) == nil, "Statically bundled LimboAI must satisfy its descriptor without loading a pack DLL")
 native.pack.nativeFiles?.append("addons/other/other.gdextension")
 require(RuntimeSelection.problem(for: native) != nil, "Bundled LimboAI must not bypass unrelated native dependency checks")
-native.pack.nativeFiles = ["addons/steam/Steam_API64.DLL"]
+native.pack.nativeFiles = ["addons/steam/Steam_API64.DLL", "addons/steam/Steam_API.DLL"]
 require(RuntimeSelection.problem(for: native) == nil, "The Windows Steam API sidecar alone does not block launch")
 require(!native.pack.usesOfflineSteam, "The sidecar alone does not imply a GodotSteam singleton")
 native.pack.nativeFiles?.append("addons/steam/GodotSteam.gdextension")
@@ -83,6 +92,7 @@ require(native.pack.usesOfflineSteam && RuntimeSelection.problem(for: native) ==
 native.pack.nativeFiles?.append("addons/steam/unrelated.gdextension")
 require(RuntimeSelection.problem(for: native) != nil, "Offline Steam does not satisfy other native extensions")
 require(!GameFiles.managed("data_Game_windows_x86_64/Steam_API64.DLL"), "The Windows Steam API stays out of managed companion files")
+require(!GameFiles.managed("data_Game_windows_x86_64/Steam_API.DLL"), "The alternate Windows Steam API stays out of managed companion files")
 native.allowNativeFallback = true
 native.pack = PackInfo(format: 1, major: 3, minor: 6, patch: 3, fileCount: 1, byteCount: 1)
 require(RuntimeSelection.problem(for: native) == nil, "Godot 3 packs must select the isolated runtime automatically")

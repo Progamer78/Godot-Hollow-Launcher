@@ -365,6 +365,9 @@ struct PlayerRoot: View {
                     Label("Offline Steam compatibility · single-player", systemImage: "person")
                     Text("Steam multiplayer, achievements and online leaderboards are unavailable. Choose the game's single-player mode.").font(.caption)
                 }
+                if game.pack.major == 4 {
+                    NavigationLink("Game Launch Arguments", destination: HollowDestination { GameLaunchArguments(game: game) })
+                }
                 if let nativeFiles = game.pack.nativeFiles, !nativeFiles.isEmpty {
                     Text("Native descriptors in this pack: \(nativeFiles.joined(separator: ", "))").font(.caption)
                     if nativeFiles.contains(where: PackInfo.isWindowsSteamAPI) {
@@ -606,14 +609,15 @@ struct PlayerRoot: View {
                 return
             }
             let result = Result {
+                let arguments = game.pack.major == 4 ? try game.checkedLaunchArguments() : []
                 let info = try library.prepare(game, backupBeforeLaunch: !skipBackup)
                 let content = try GameMods.launchFolder(for: game, library: library, clean: clean)
-                return (content, info)
+                return (content, info, arguments)
             }
             DispatchQueue.main.async {
                 defer { starting = false }
                 do {
-                    let (content, info) = try result.get()
+                    let (content, info, arguments) = try result.get()
                     library.journal(game, status: "starting")
                     guard PlayerRuntime.configureScriptKey(try library.scriptKey(game)) else { throw PackError.invalid("Close the app from the app switcher and reopen it before retrying a launch or starting another game.") }
                     PlayerRuntime.configureController(game.controls.controller?.enabled == true)
@@ -622,13 +626,54 @@ struct PlayerRoot: View {
                     let started: UIViewController? = try PlayerRuntime.startPack(
                         library.packURL(game).path, savePath: library.saveURL(game).path, contentPath: content.path,
                         offlineSteam: info.usesOfflineSteam, legacyGDScript: info.major == 4 && info.minor <= 1,
-                        renderer: game.renderer, engineMajor: Int(info.major), orientation: game.displayOrientation)
+                        gameArguments: arguments, renderer: game.renderer, engineMajor: Int(info.major), orientation: game.displayOrientation)
                     guard let controller = started else { throw PackError.invalid("The runtime did not create a game view.") }
                     session = GameSession(id: game.id, controller: controller, game: game, aspectRatio: PlayerRuntime.gameAspectRatio(), safeLaunch: clean, shaderWarmup: shaderWarmup)
                 } catch let failure as LaunchPreparationError {
                     backupRetryMessage = failure.localizedDescription; backupRetryGame = game; backupRetryClean = clean; showingBackupRetry = true
                 } catch { library.journal(game, status: "failed"); library.error = error.localizedDescription }
             }
+        }
+    }
+}
+
+private struct GameLaunchArguments: View {
+    let game: Game
+    @EnvironmentObject private var library: GameLibrary
+    @Environment(\.dismiss) private var dismiss
+    @State private var arguments: String
+    @State private var error: String?
+
+    init(game: Game) {
+        self.game = game
+        _arguments = State(initialValue: game.launchArguments?.joined(separator: "\n") ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Text("Enter one argument per line using the game's documented launch options. Leave blank to use Hollow’s defaults.").font(.footnote)
+            TextEditor(text: $arguments)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .frame(minHeight: 150)
+                .accessibilityLabel("Game launch arguments")
+            if let error { Text(error).font(.footnote).foregroundColor(.red) }
+            Button("Save", action: save).disabled(library.readOnly)
+        }.navigationTitle("Game Launch Arguments")
+    }
+
+    private func save() {
+        guard var current = library.games.first(where: { $0.id == game.id }) else { dismiss(); return }
+        let lines = arguments.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        current.launchArguments = lines.isEmpty ? nil : lines
+        do {
+            _ = try current.checkedLaunchArguments()
+            try library.persist(library.games.map { $0.id == current.id ? current : $0 })
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

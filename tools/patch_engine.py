@@ -21,18 +21,25 @@ def patch(engine):
         raise RuntimeError("Expected an unmodified official Apple entry point; refusing to patch twice.")
     patch_ios_graphics(engine)
     patch_sampler_arrays(engine)
-    launch_settings = '\tif (editor || project_manager) {\n\t\tEngine::get_singleton()->set_editor_hint(true);'
-    replace(engine / "main/main.cpp", launch_settings, '''#if defined(IOS_ENABLED) && defined(MODULE_MONO_ENABLED)
-	// Slay the Spire 2 reads OS.GetCmdlineArgs() and provides its own offline startup.
-	if (String(GLOBAL_GET("application/config/name")) == "Slay the Spire 2" &&
-			ProjectSettings::get_singleton()->has_setting("dotnet/project/assembly_name") &&
-			String(GLOBAL_GET("dotnet/project/assembly_name")) == "sts2") {
-		main_args.push_back("--force-steam=off");
-		OS::get_singleton()->set_cmdline(execpath, main_args, user_args);
+    replace(apple / "os_apple_embedded.h", "\tstatic OS_AppleEmbedded *get_singleton();", '''	static OS_AppleEmbedded *get_singleton();
+	void append_player_arguments(const List<String> &p_arguments) {
+		List<String> user_args = get_cmdline_user_args();
+		for (const String &argument : p_arguments) {
+			user_args.push_back(argument);
+		}
+		set_cmdline(OS::get_executable_path().utf8().get_data(), get_cmdline_args(), user_args);
+	}''')
+    # Some games read the older OS.get_cmdline_args API. Expose game arguments
+    # there too, without feeding those arguments back into engine option parsing.
+    replace(engine / "core/core_bind.cpp", "\treturn cmdlinev;\n}\n\nVector<String> OS::get_cmdline_user_args()", '''#ifdef IOS_ENABLED
+	for (const String &argument : ::OS::get_singleton()->get_cmdline_user_args()) {
+		cmdlinev.push_back(argument);
 	}
 #endif
+	return cmdlinev;
+}
 
-''' + launch_settings)
+Vector<String> OS::get_cmdline_user_args()''')
     shutil.copytree(ROOT / "runtime_shared/player_tools", engine / "modules/player_tools")
     sdl = engine / "drivers/sdl/joypad_sdl.cpp"
     replace(sdl, '#include "joypad_sdl.h"', '#include "joypad_sdl.h"\n#ifdef IOS_ENABLED\nextern bool player_should_filter_controller();\n#else\nstatic bool player_should_filter_controller() { return false; }\n#endif')

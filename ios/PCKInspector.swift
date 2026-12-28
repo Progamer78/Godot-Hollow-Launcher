@@ -7,7 +7,8 @@ struct PackCover: Codable, Equatable {
 
 struct PackInfo: Codable, Equatable {
     static func isWindowsSteamAPI(_ path: String) -> Bool {
-        (path as NSString).lastPathComponent.caseInsensitiveCompare("steam_api64.dll") == .orderedSame
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return name == "steam_api.dll" || name == "steam_api64.dll"
     }
 
     static func isGodotSteamExtension(_ path: String) -> Bool {

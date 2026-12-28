@@ -55,18 +55,21 @@ static int steam_init_with_interfaces(const char *, char *error_message) {
 
 static void steam_no_callbacks() {}
 
-static bool is_windows_steam_library(const char *path) {
+static bool is_steam_api_library(const char *path) {
 	const char *name = path;
 	for (; *path; ++path) {
 		if (*path == '/' || *path == '\\') {
 			name = path + 1;
 		}
 	}
-	return strcasecmp(name, "steam_api64") == 0 || strcasecmp(name, "steam_api64.dll") == 0;
+	return strcasecmp(name, "steam_api") == 0 || strcasecmp(name, "steam_api.dll") == 0 ||
+			strcasecmp(name, "steam_api64") == 0 || strcasecmp(name, "steam_api64.dll") == 0 ||
+			strcasecmp(name, "libsteam_api") == 0 || strcasecmp(name, "libsteam_api.so") == 0 ||
+			strcasecmp(name, "libsteam_api.dylib") == 0;
 }
 
 static void *steam_pinvoke_override(const char *library, const char *symbol) {
-	if (!is_windows_steam_library(library)) {
+	if (!is_steam_api_library(library)) {
 		return nullptr;
 	}
 	if (std::strcmp(symbol, "SteamAPI_Init") == 0 ||
@@ -202,7 +205,7 @@ int hollow_dotnet_initialize(const char *, const char *, int, const char **, con
 		if (files->current_is_dir() || name.get_extension().to_lower() != "dll") continue;
 		if (name != assembly + ".dll") {
 			const String lower_name = name.to_lower();
-			if (lower_name == "steam_api64.dll" || trusted_names.has(lower_name) || windows_runtime_component(lower_name)) continue;
+			if (is_steam_api_library(lower_name.utf8().get_data()) || trusted_names.has(lower_name) || windows_runtime_component(lower_name)) continue;
 		}
 		Ref<FileAccess> input = FileAccess::open(source.path_join(name), FileAccess::READ);
 		ERR_FAIL_COND_V(input.is_null() || input->get_length() > 32 * 1024 * 1024, -1);

@@ -17,6 +17,10 @@ public partial class Main : Node2D
     [return: MarshalAs(UnmanagedType.I1)]
     private static extern bool SteamInit();
 
+    [DllImport("steam_api", EntryPoint = "SteamAPI_IsSteamRunning", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool SteamIsRunning();
+
     [DllImport(@"runtimes\win-x64\native\StEaM_API64.DlL", EntryPoint = "SteamAPI_InitFlat", CallingConvention = CallingConvention.Cdecl)]
     private static extern int SteamInitFlat(IntPtr errorMessage);
 
@@ -29,7 +33,7 @@ public partial class Main : Node2D
     public override void _Ready()
     {
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
-        if (SteamInit() || SteamInitFlat(IntPtr.Zero) != 2 || SteamInitWithInterfaces(IntPtr.Zero, IntPtr.Zero) != 2)
+        if (SteamInit() || SteamIsRunning() || SteamInitFlat(IntPtr.Zero) != 2 || SteamInitWithInterfaces(IntPtr.Zero, IntPtr.Zero) != 2)
             throw new Exception("Steam startup calls should report that the client is unavailable");
         SteamRunCallbacks();
         GD.Print("HOLLOW_UNAVAILABLE_STEAM_PASS");

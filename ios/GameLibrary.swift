@@ -15,6 +15,7 @@ struct Game: Codable, Identifiable {
     var offloaded: Bool?
     var isOffloaded: Bool { offloaded == true }
     var allowNativeFallback: Bool?
+    var launchArguments: [String]?
     var spineRuntime: String?
     var orientation: String?
     var favorite: Bool?
@@ -61,6 +62,14 @@ struct Game: Codable, Identifiable {
     var displayOrientation: String {
         let value = orientation ?? "automatic"
         return ["portrait", "landscape"].contains(value) ? value : "automatic"
+    }
+
+    func checkedLaunchArguments() throws -> [String] {
+        let arguments = launchArguments ?? []
+        guard arguments.allSatisfy({ !$0.utf8.contains(0) }) else {
+            throw PackError.invalid("Game launch arguments cannot contain null characters.")
+        }
+        return arguments
     }
 
     func rendererSuggestion(lastLaunchStatus: String?) -> (renderer: String, reason: String)? {
@@ -460,7 +469,9 @@ final class GameLibrary: ObservableObject {
         if let existing = existing {
             guard let current = games.first(where: { $0.id == existing.id }) else { throw PackError.invalid("The game was removed while importing.") }
             game = current
-            if current.pack.major != info.major { game.runtime = "automatic"; game.renderer = "project" }
+            if current.pack.major != info.major {
+                game.runtime = "automatic"; game.renderer = "project"; game.launchArguments = nil
+            }
         } else { game = Game(id: UUID(), name: name, pack: info) }
         game.pack = info
         game.installRevision = UUID()
@@ -544,6 +555,7 @@ final class GameLibrary: ObservableObject {
         previous.runtime = original.runtime; previous.renderer = original.renderer; previous.orientation = original.orientation
         previous.controlProfile = original.controls; previous.showControls = original.showControls; previous.frameLimit = original.frameLimit
         previous.allowNativeFallback = original.allowNativeFallback; previous.spineRuntime = original.spineRuntime; previous.importReceipt = original.importReceipt
+        previous.launchArguments = original.launchArguments
         previous.notes = original.notes; previous.savedCheats = original.savedCheats
         previous.importNote = "Preserved before replacing ‘\(original.displayName)’. This copy has independent saves."
         do {
