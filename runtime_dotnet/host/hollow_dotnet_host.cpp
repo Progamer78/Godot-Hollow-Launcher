@@ -49,6 +49,10 @@ static int steam_init_flat(char *error_message) {
 	return 2; // k_ESteamAPIInitResult_NoSteamClient.
 }
 
+static int steam_init_with_interfaces(const char *, char *error_message) {
+	return steam_init_flat(error_message);
+}
+
 static void steam_no_callbacks() {}
 
 static bool is_windows_steam_library(const char *path) {
@@ -72,6 +76,9 @@ static void *steam_pinvoke_override(const char *library, const char *symbol) {
 	}
 	if (std::strcmp(symbol, "SteamAPI_InitFlat") == 0) {
 		return reinterpret_cast<void *>(&steam_init_flat);
+	}
+	if (std::strcmp(symbol, "SteamInternal_SteamAPI_Init") == 0) {
+		return reinterpret_cast<void *>(&steam_init_with_interfaces);
 	}
 	if (std::strcmp(symbol, "SteamAPI_Shutdown") == 0 || std::strcmp(symbol, "SteamAPI_RunCallbacks") == 0) {
 		return reinterpret_cast<void *>(&steam_no_callbacks);

@@ -230,6 +230,7 @@ class BuildToolsTests(unittest.TestCase):
             metadata = tool.patch(target)
             self.assertIn("!(ver_major == 3 && ver_minor == 7)", (target / "core/io/file_access_pack.cpp").read_text())
             self.assertNotIn("#ifdef DEBUG_ENABLED\n\t\tif (!E) {\n\t\t\tr_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;", (target / "core/variant_call.cpp").read_text())
+            self.assertIn("CALL_ERROR_INVALID_METHOD || err.error == Variant::CallError::CALL_ERROR_INSTANCE_IS_NULL", (target / "modules/gdscript/gdscript_function.cpp").read_text())
             self.assertIn("GP3GodotView", metadata["objc_names"])
             self.assertIn("GP3GodotViewDelegate", metadata["objc_names"])
             self.assertTrue((target / "modules/player_tools/player_tools.cpp").is_file())

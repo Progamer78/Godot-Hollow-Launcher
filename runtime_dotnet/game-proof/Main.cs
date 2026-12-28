@@ -20,13 +20,16 @@ public partial class Main : Node2D
     [DllImport(@"runtimes\win-x64\native\StEaM_API64.DlL", EntryPoint = "SteamAPI_InitFlat", CallingConvention = CallingConvention.Cdecl)]
     private static extern int SteamInitFlat(IntPtr errorMessage);
 
+    [DllImport("steam_api64", EntryPoint = "SteamInternal_SteamAPI_Init", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int SteamInitWithInterfaces(IntPtr versions, IntPtr errorMessage);
+
     [DllImport("steam_api64", EntryPoint = "SteamAPI_RunCallbacks", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SteamRunCallbacks();
 
     public override void _Ready()
     {
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
-        if (SteamInit() || SteamInitFlat(IntPtr.Zero) != 2)
+        if (SteamInit() || SteamInitFlat(IntPtr.Zero) != 2 || SteamInitWithInterfaces(IntPtr.Zero, IntPtr.Zero) != 2)
             throw new Exception("Steam startup calls should report that the client is unavailable");
         SteamRunCallbacks();
         GD.Print("HOLLOW_UNAVAILABLE_STEAM_PASS");

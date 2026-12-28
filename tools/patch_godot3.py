@@ -109,6 +109,44 @@ def patch(engine):
             '\t\t\treturn;\n'
             '\t\t}\n'
             '\t\t_VariantCall::FuncData &funcdata = E->get();')
+    gdscript_func = engine / "modules/gdscript/gdscript_function.cpp"
+    replace(gdscript_func,
+            '\t\t\t\tVariant::CallError err;\n'
+            '\t\t\t\tif (call_ret) {\n'
+            '\t\t\t\t\tGET_VARIANT_PTR(ret, argc);\n'
+            '\t\t\t\t\tbase->call_ptr(*methodname, (const Variant **)argptrs, argc, ret, err);\n'
+            '\t\t\t\t} else {\n'
+            '\t\t\t\t\tbase->call_ptr(*methodname, (const Variant **)argptrs, argc, nullptr, err);\n'
+            '\t\t\t\t}\n'
+            '#ifdef DEBUG_ENABLED\n'
+            '\t\t\t\tif (GDScriptLanguage::get_singleton()->profiling) {\n'
+            '\t\t\t\t\tfunction_call_time += OS::get_singleton()->get_ticks_usec() - call_time;\n'
+            '\t\t\t\t}\n'
+            '\n'
+            '\t\t\t\tif (err.error != Variant::CallError::CALL_OK) {',
+            '\t\t\t\tVariant::CallError err;\n'
+            '\t\t\t\tVariant *call_ret_ptr = nullptr;\n'
+            '\t\t\t\tif (call_ret) {\n'
+            '\t\t\t\t\tGET_VARIANT_PTR(ret, argc);\n'
+            '\t\t\t\t\tcall_ret_ptr = ret;\n'
+            '\t\t\t\t\tbase->call_ptr(*methodname, (const Variant **)argptrs, argc, ret, err);\n'
+            '\t\t\t\t} else {\n'
+            '\t\t\t\t\tbase->call_ptr(*methodname, (const Variant **)argptrs, argc, nullptr, err);\n'
+            '\t\t\t\t}\n'
+            '\t\t\t\tif (err.error != Variant::CallError::CALL_OK && call_ret_ptr) {\n'
+            '\t\t\t\t\t*call_ret_ptr = Variant();\n'
+            '\t\t\t\t}\n'
+            '#ifndef DEBUG_ENABLED\n'
+            '\t\t\t\tif (err.error == Variant::CallError::CALL_ERROR_INVALID_METHOD || err.error == Variant::CallError::CALL_ERROR_INSTANCE_IS_NULL) {\n'
+            '\t\t\t\t\tERR_PRINT(vformat("SCRIPT ERROR: failed call \'%s\' in \'%s\' (base: %s)", String(*methodname), String(name), Variant::get_type_name(base->get_type())));\n'
+            '\t\t\t\t\tOPCODE_BREAK;\n'
+            '\t\t\t\t}\n'
+            '#else\n'
+            '\t\t\t\tif (GDScriptLanguage::get_singleton()->profiling) {\n'
+            '\t\t\t\t\tfunction_call_time += OS::get_singleton()->get_ticks_usec() - call_time;\n'
+            '\t\t\t\t}\n'
+            '\n'
+            '\t\t\t\tif (err.error != Variant::CallError::CALL_OK) {')
     # Virtual cursor state must be visible to games querying OS/Input APIs.
     replace(ios / "os_iphone.h", 'virtual void set_mouse_show(bool p_show);',
             'MouseMode player_mouse_mode = MOUSE_MODE_VISIBLE;\n\tvirtual void set_mouse_mode(MouseMode p_mode) { player_mouse_mode = p_mode; }\n\tvirtual MouseMode get_mouse_mode() const { return player_mouse_mode; }\n\tvirtual void set_mouse_show(bool p_show);')
