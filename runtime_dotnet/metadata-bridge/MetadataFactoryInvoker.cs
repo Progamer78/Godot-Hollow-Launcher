@@ -22,14 +22,10 @@ public static class MetadataFactoryInvoker
         return Factories.GetOrAdd(factory, CopyFactory)();
     }
 
-    private sealed record Instruction(int Offset, OpCode Code, object? Operand);
+    internal sealed record Instruction(int Offset, OpCode Code, object? Operand);
 
-    private static Func<object?> CopyFactory(MethodInfo factory)
+    internal static List<Instruction> ReadInstructions(byte[] bytes)
     {
-        var body = factory.GetMethodBody() ?? throw new NotSupportedException("Missing Godot metadata factory body");
-        if (body.ExceptionHandlingClauses.Count != 0)
-            throw new NotSupportedException("Unexpected exception regions in generated Godot metadata");
-        byte[] bytes = body.GetILAsByteArray()!;
         var instructions = new List<Instruction>();
         int offset = 0;
         while (offset < bytes.Length)
@@ -62,7 +58,16 @@ public static class MetadataFactoryInvoker
             }
             instructions.Add(new Instruction(start, code, operand));
         }
+        return instructions;
+    }
 
+    private static Func<object?> CopyFactory(MethodInfo factory)
+    {
+        var body = factory.GetMethodBody() ?? throw new NotSupportedException("Missing Godot metadata factory body");
+        if (body.ExceptionHandlingClauses.Count != 0)
+            throw new NotSupportedException("Unexpected exception regions in generated Godot metadata");
+        byte[] bytes = body.GetILAsByteArray()!;
+        var instructions = ReadInstructions(bytes);
         // iOS Mono interprets this IL; no native compilation or imported DLL
         // modification occurs. Its owner is the trusted bridge, so merely
         // reading metadata cannot execute the declaring game's static fields.

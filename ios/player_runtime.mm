@@ -258,6 +258,9 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
     }
 #endif
     print_line(String("Godot Player: SpineSprite registered = ") + (ClassDB::class_exists("SpineSprite") ? "yes" : "no"));
+    if ([NSBundle.mainBundle objectForInfoDictionaryKey:@"HollowFmodRuntime"]) {
+        print_line(String("Godot Player: FMOD classes registered = ") + (ClassDB::class_exists("FmodBankLoader") ? "yes" : "no"));
+    }
     print_line(String("Godot Player: built-in LimboAI BTPlayer registered = ") + (ClassDB::class_exists("BTPlayer") ? "yes" : "no"));
     print_line("Godot Player: compiled GDScript tokenizer formats = 100, 101");
 }

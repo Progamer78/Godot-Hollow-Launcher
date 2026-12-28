@@ -178,12 +178,14 @@ Vector<String> OS::get_cmdline_user_args()''')
         "Error OS_AppleEmbedded::open_dynamic_library(const String &p_path, void *&p_library_handle, GDExtensionData *p_data) {",
         "Error OS_AppleEmbedded::open_dynamic_library(const String &p_path, void *&p_library_handle, GDExtensionData *p_data) {\n"
         '\tERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Godot Player does not load native libraries from games.");')
-    # Also block the GDExtension loader's RTLD_SELF entry-point path. No native
-    # extensions are supported in this first, GDScript-only adapter.
-    replace(engine / "core/extension/gdextension.cpp",
-        "Error GDExtension::open_library(const String &p_path, const Ref<GDExtensionLoader> &p_loader) {",
-        "Error GDExtension::open_library(const String &p_path, const Ref<GDExtensionLoader> &p_loader) {\n"
-        '\tERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Native game extensions are disabled in Godot Player.");')
+    # Game descriptors must never select a native library or an RTLD_SELF entry point.
+    # The extension manager supplies native function pointers for Hollow's own extensions.
+    open_library = "Error GDExtensionLibraryLoader::open_library(const String &p_path) {"
+    replace(engine / "core/extension/gdextension_library_loader.cpp", open_library,
+        open_library + '\n\tERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Native game extensions are disabled in Godot Player.");')
+    replace(engine / "core/extension/gdextension_manager.cpp",
+        '\tClassDB::bind_method(D_METHOD("load_extension_from_function", "path", "init_func"), &GDExtensionManager::load_extension_from_function);',
+        '\t// Hollow registers native entry points internally.')
 
     # iOS has touch input but upstream does not implement desktop mouse APIs.
     # Keep the ordinary engine Input event path and expose virtual mouse state.

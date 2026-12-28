@@ -36,6 +36,14 @@ foreach (var method in bridge.Methods.Where(m => names.Contains(m.Name)))
     changed++;
 }
 if (changed != 4) throw new InvalidOperationException("Expected exactly four metadata entry points");
+var lookup = bridge.Methods.Single(m => m.Name == "LookupScriptsInAssembly" && m.IsStatic
+    && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == "System.Reflection.Assembly");
+var prepareProject = module.ImportReference(helper.MainModule.GetType("Hollow.MetadataBridge.ProjectStartupCompatibility")
+    .Methods.Single(m => m.Name == "Prepare"));
+var lookupIl = lookup.Body.GetILProcessor();
+var firstInstruction = lookup.Body.Instructions[0];
+lookupIl.InsertBefore(firstInstruction, Instruction.Create(OpCodes.Ldarg_0));
+lookupIl.InsertBefore(firstInstruction, Instruction.Create(OpCodes.Call, prepareProject));
 foreach (var reference in args.Skip(2))
 {
     using var historical = AssemblyDefinition.ReadAssembly(reference);

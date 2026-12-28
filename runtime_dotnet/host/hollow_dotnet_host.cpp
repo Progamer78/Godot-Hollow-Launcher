@@ -8,6 +8,7 @@
 #include "modules/mono/utils/path_utils.h"
 #include <mono/jit/jit.h>
 #include <cinttypes>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
@@ -87,6 +88,18 @@ static void *steam_pinvoke_override(const char *library, const char *symbol) {
 		return reinterpret_cast<void *>(&steam_no_callbacks);
 	}
 	return nullptr;
+}
+
+static int32_t dxgi_factory_unavailable(const void *, void **factory) {
+	if (factory) *factory = nullptr;
+	return -2005270524; // DXGI_ERROR_UNSUPPORTED (0x887A0004).
+}
+
+static void *platform_pinvoke_override(const char *library, const char *symbol) {
+	if (strcasecmp(library, "dxgi.dll") == 0 && std::strcmp(symbol, "CreateDXGIFactory1") == 0) {
+		return reinterpret_cast<void *>(&dxgi_factory_unavailable);
+	}
+	return steam_pinvoke_override(library, symbol);
 }
 
 static uint32_t pe_u32(const Vector<uint8_t> &bytes, int offset) {
@@ -231,7 +244,7 @@ int hollow_dotnet_initialize(const char *, const char *, int, const char **, con
 	// Mono 10 accepts a native resolver address as a hosting property. Any
 	// unhandled symbol goes through Mono's ordinary native resolution.
 	char pinvoke_override[2 + sizeof(uintptr_t) * 2 + 1];
-	std::snprintf(pinvoke_override, sizeof(pinvoke_override), "0x%" PRIxPTR, reinterpret_cast<uintptr_t>(&steam_pinvoke_override));
+	std::snprintf(pinvoke_override, sizeof(pinvoke_override), "0x%" PRIxPTR, reinterpret_cast<uintptr_t>(&platform_pinvoke_override));
 	const char *keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "APP_CONTEXT_BASE_DIRECTORY", "NATIVE_DLL_SEARCH_DIRECTORIES", "PINVOKE_OVERRIDE" };
 	const char *values[] = { trusted.get_data(), paths.get_data(), base.get_data(), native.get_data(), pinvoke_override };
 	mono_aot_register_module(reinterpret_cast<void **>(mono_aot_module_System_Private_CoreLib_info));

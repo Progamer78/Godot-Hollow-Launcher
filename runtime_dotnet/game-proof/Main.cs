@@ -30,6 +30,9 @@ public partial class Main : Node2D
     [DllImport("steam_api64", EntryPoint = "SteamAPI_RunCallbacks", CallingConvention = CallingConvention.Cdecl)]
     private static extern void SteamRunCallbacks();
 
+    [DllImport("dxgi.dll", EntryPoint = "CreateDXGIFactory1", CallingConvention = CallingConvention.StdCall)]
+    private static extern int CreateDxgiFactory(in Guid interfaceId, out IntPtr factory);
+
     public override void _Ready()
     {
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
@@ -37,6 +40,8 @@ public partial class Main : Node2D
             throw new Exception("Steam startup calls should report that the client is unavailable");
         SteamRunCallbacks();
         GD.Print("HOLLOW_UNAVAILABLE_STEAM_PASS");
+        if (CreateDxgiFactory(Guid.Empty, out var factory) != unchecked((int)0x887A0004) || factory != IntPtr.Zero)
+            throw new Exception("The DXGI factory probe should report that DXGI is unavailable");
         using (var animation = new Animation())
         {
             LegacyApiCalls.WriteAnimationLength(animation, 0.75f);
