@@ -21,6 +21,18 @@ def patch(engine):
         raise RuntimeError("Expected an unmodified official Apple entry point; refusing to patch twice.")
     patch_ios_graphics(engine)
     patch_sampler_arrays(engine)
+    launch_settings = '\tif (editor || project_manager) {\n\t\tEngine::get_singleton()->set_editor_hint(true);'
+    replace(engine / "main/main.cpp", launch_settings, '''#if defined(IOS_ENABLED) && defined(MODULE_MONO_ENABLED)
+	// Slay the Spire 2 reads OS.GetCmdlineArgs() and provides its own offline startup.
+	if (String(GLOBAL_GET("application/config/name")) == "Slay the Spire 2" &&
+			ProjectSettings::get_singleton()->has_setting("dotnet/project/assembly_name") &&
+			String(GLOBAL_GET("dotnet/project/assembly_name")) == "sts2") {
+		main_args.push_back("--force-steam=off");
+		OS::get_singleton()->set_cmdline(execpath, main_args, user_args);
+	}
+#endif
+
+''' + launch_settings)
     shutil.copytree(ROOT / "runtime_shared/player_tools", engine / "modules/player_tools")
     sdl = engine / "drivers/sdl/joypad_sdl.cpp"
     replace(sdl, '#include "joypad_sdl.h"', '#include "joypad_sdl.h"\n#ifdef IOS_ENABLED\nextern bool player_should_filter_controller();\n#else\nstatic bool player_should_filter_controller() { return false; }\n#endif')
