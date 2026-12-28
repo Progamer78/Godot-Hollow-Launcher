@@ -274,7 +274,7 @@ class BuildToolsTests(unittest.TestCase):
         names = [
             "drivers/apple_embedded/app.swift", "drivers/apple_embedded/app_delegate_service.mm",
             "drivers/apple_embedded/os_apple_embedded.mm", "drivers/apple_embedded/os_apple_embedded.h", "drivers/apple_embedded/bridging_header_apple_embedded.h",
-            "core/extension/gdextension.cpp", "platform_methods.py",
+            "core/core_bind.cpp", "core/extension/gdextension.cpp", "platform_methods.py",
             "drivers/apple_embedded/godot_view_renderer.mm",
             "drivers/apple_embedded/godot_view_controller.mm",
             "drivers/apple_embedded/godot_view_apple_embedded.mm",
