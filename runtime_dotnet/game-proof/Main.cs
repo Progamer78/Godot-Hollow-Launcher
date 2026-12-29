@@ -11,6 +11,7 @@ public partial class Main : Node2D
     private int frames;
     private Vector2 initial;
     private bool metadataReentryPassed;
+    private bool instanceNamesReady;
     private bool graphics;
 
     [DllImport("steam_api64", EntryPoint = "SteamAPI_Init", CallingConvention = CallingConvention.Cdecl)]
@@ -33,8 +34,17 @@ public partial class Main : Node2D
     [DllImport("dxgi.dll", EntryPoint = "CreateDXGIFactory1", CallingConvention = CallingConvention.StdCall)]
     private static extern int CreateDxgiFactory(in Guid interfaceId, out IntPtr factory);
 
+    public override void _EnterTree()
+    {
+        var named = GetNodeOrNull<InstancePropertyProbe>("%NamedInstance");
+        var unnamed = GetNodeOrNull<InstancePropertyProbe>("UnnamedInstance");
+        instanceNamesReady = named is { ReceivedUniqueNameSetting: true, Marker: 17 } && named.Owner == this
+            && unnamed is { ReceivedUniqueNameSetting: false, Marker: 29 } && GetNodeOrNull("%UnnamedInstance") == null;
+    }
+
     public override void _Ready()
     {
+        if (!instanceNamesReady) throw new Exception("The serialized scene instance name was unavailable in _EnterTree");
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
         if (SteamInit() || SteamIsRunning() || SteamInitFlat(IntPtr.Zero) != 2 || SteamInitWithInterfaces(IntPtr.Zero, IntPtr.Zero) != 2)
             throw new Exception("Steam startup calls should report that the client is unavailable");
@@ -108,7 +118,7 @@ public partial class Main : Node2D
         if (++frames != 8) return;
         var values = new Dictionary<string, int> { ["coins"] = Coins, ["bonus"] = 2 };
         Coins = values.Values.Sum(); DoorOpen = Coins == 42;
-        bool passed = metadataReentryPassed && DoorOpen && Position.X == initial.X + 8 && GetNode("ManagedChild") != null
+        bool passed = metadataReentryPassed && instanceNamesReady && DoorOpen && Position.X == initial.X + 8 && GetNode("ManagedChild") != null
             && (int)Get("Coins") == 42 && (bool)Get("DoorOpen");
         string bclPath = System.IO.Path.Combine(ProjectSettings.GlobalizePath("user://"), "bcl-proof.txt");
         System.IO.File.WriteAllText(bclPath, "Hollow managed IO");

@@ -7,6 +7,20 @@ from patch_engine import replace
 ROOT = Path(__file__).resolve().parents[1]
 
 def patch(engine, proof=False):
+    scene = engine / 'scene/resources/packed_scene.cpp'
+    set_property = '\t\t\t\t\t\t\tnode->set(snames[nprops[j].name], value, &valid);'
+    replace(scene, set_property, set_property + '''
+							// Preserve the serialized unique-name flag on an instanced root when
+							// property dispatch through its attached C# script leaves it unchanged.
+							if (n.instance >= 0 && n.owner >= 0 && snames[nprops[j].name] == SNAME("unique_name_in_owner") &&
+									value.get_type() == Variant::BOOL && node->is_unique_name_in_owner() != bool(value)) {
+								ScriptInstance *script_instance = node->get_script_instance();
+								ScriptLanguage *language = script_instance ? script_instance->get_language() : nullptr;
+								if (language && language->get_name() == "C#") {
+									node->set_unique_name_in_owner(bool(value));
+									print_verbose(vformat("Hollow: restored the scene-owned name setting on '%s'.", snames[n.name]));
+								}
+							}''')
     mono = engine / 'modules/mono'
     shutil.copyfile(ROOT / 'runtime_dotnet/host/hollow_dotnet_host.cpp', mono / 'mono_gd/hollow_dotnet_host.cpp')
     cpp = mono / 'mono_gd/gd_mono.cpp'

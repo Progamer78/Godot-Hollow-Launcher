@@ -542,7 +542,7 @@ class BuildToolsTests(unittest.TestCase):
         archive = ROOT / ".cache/source.zip"
         if not engine.is_dir() and not archive.is_file():
             self.skipTest("Official Godot 4 source unavailable")
-        names = ["modules/mono/mono_gd/gd_mono.cpp", "modules/mono/SCsub"]
+        names = ["modules/mono/mono_gd/gd_mono.cpp", "modules/mono/SCsub", "scene/resources/packed_scene.cpp"]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name in names:
