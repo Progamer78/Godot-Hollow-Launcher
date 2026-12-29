@@ -46,6 +46,16 @@ public partial class Main : Node2D
     public override void _Ready()
     {
         if (!instanceNamesReady) throw new Exception("The serialized scene instance flags were not applied before _EnterTree");
+        var label = GetNode<InstancePropertyProbe>("%NamedInstance");
+        if (label.LinkedNodes is not { Count: 1 } || label.LinkedNodes[0] != label.GetNode("LinkedChild"))
+            throw new Exception("The exported node array did not receive resolved nodes from the game pack");
+        using (var effect = new TextEffectProbe())
+        {
+            label.InstallEffect(effect);
+            label.Text = "[hollowproof]ready[/hollowproof]";
+            if (!label.BbcodeEnabled || label.GetParsedText() != "ready")
+                throw new Exception("The managed custom text effect was not recognized");
+        }
         if (!DirAccess.GetFilesAt("res://reentry").Contains("Avatar.tscn"))
             throw new Exception("Managed directory listing missed a file in the mounted game pack");
         var control = GetNode<InstancePropertyProbe>("UnnamedInstance");

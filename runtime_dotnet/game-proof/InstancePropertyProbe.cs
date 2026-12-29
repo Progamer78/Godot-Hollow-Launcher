@@ -1,8 +1,9 @@
 using Godot;
 
-public partial class InstancePropertyProbe : Control
+public partial class InstancePropertyProbe : RichTextLabel
 {
     [Export] public int Marker { get; set; }
+    [Export] public Godot.Collections.Array<Node> LinkedNodes { get; set; } = null!;
     public bool ReceivedUniqueNameSetting { get; private set; }
     public bool ReceivedVisibilitySetting { get; private set; }
 
@@ -19,6 +20,6 @@ public partial class InstancePropertyProbe : Control
             ReceivedVisibilitySetting = true;
             return true;
         }
-        return false;
+        return property == RichTextLabel.PropertyName.BbcodeEnabled;
     }
 }

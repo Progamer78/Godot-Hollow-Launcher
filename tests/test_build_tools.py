@@ -562,8 +562,13 @@ class BuildToolsTests(unittest.TestCase):
             self.assertIn('name.begins_with("data_" + assembly + "_")', gd_mono)
             self.assertIn("res://.godot/mono/publish", gd_mono)
             self.assertNotIn('OS::get_singleton()->has_feature("dotnet")', gd_mono)
-            self.assertIn("canvas->set_visible(expected);", (root / "engine" / names[2]).read_text())
-            self.assertIn("ClassDB::get_property_type(owner->get_class_name(), p_name)", (root / "engine" / names[3]).read_text())
+            scene = (root / "engine" / names[2]).read_text()
+            self.assertIn("canvas->set_visible(expected);", scene)
+            self.assertIn("label->set_use_bbcode(bool(value));", scene)
+            self.assertIn("script_instance->get_property_type(dnp.property) == Variant::ARRAY", scene)
+            instance = (root / "engine" / names[3]).read_text()
+            self.assertIn("ClassDB::get_property_type(owner->get_class_name(), p_name)", instance)
+            self.assertIn("result == 1 || ret_value.get_type() != Variant::NIL", instance)
             self.assertIn("FuncCSharpInstanceBridge_Get = uint8_t(", (root / "engine" / names[4]).read_text())
 
 

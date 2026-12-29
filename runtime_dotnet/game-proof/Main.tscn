@@ -6,10 +6,12 @@
 [node name="IndependentCSharpGame" type="Node2D"]
 script = ExtResource("1")
 
-[node name="NamedInstance" parent="." instance=ExtResource("2")]
+[node name="NamedInstance" parent="." instance=ExtResource("2") node_paths=PackedStringArray("LinkedNodes")]
 unique_name_in_owner = true
 visible = false
+bbcode_enabled = true
 Marker = 17
+LinkedNodes = [NodePath("LinkedChild")]
 
 [node name="UnnamedInstance" parent="." instance=ExtResource("2")]
 Marker = 29

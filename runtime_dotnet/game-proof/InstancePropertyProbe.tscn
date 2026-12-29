@@ -2,5 +2,7 @@
 
 [ext_resource type="Script" path="res://InstancePropertyProbe.cs" id="1"]
 
-[node name="InstancePropertyProbe" type="Control"]
+[node name="InstancePropertyProbe" type="RichTextLabel"]
 script = ExtResource("1")
+
+[node name="LinkedChild" type="Node" parent="."]
