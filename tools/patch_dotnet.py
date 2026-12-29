@@ -10,18 +10,51 @@ def patch(engine, proof=False):
     scene = engine / 'scene/resources/packed_scene.cpp'
     set_property = '\t\t\t\t\t\t\tnode->set(snames[nprops[j].name], value, &valid);'
     replace(scene, set_property, set_property + '''
-							// Preserve the serialized unique-name flag on an instanced root when
-							// property dispatch through its attached C# script leaves it unchanged.
-							if (n.instance >= 0 && n.owner >= 0 && snames[nprops[j].name] == SNAME("unique_name_in_owner") &&
-									value.get_type() == Variant::BOOL && node->is_unique_name_in_owner() != bool(value)) {
-								ScriptInstance *script_instance = node->get_script_instance();
-								ScriptLanguage *language = script_instance ? script_instance->get_language() : nullptr;
-								if (language && language->get_name() == "C#") {
-									node->set_unique_name_in_owner(bool(value));
-									print_verbose(vformat("Hollow: restored the scene-owned name setting on '%s'.", snames[n.name]));
+							// Keep serialized instance overrides when C# dispatch consumes
+							// a built-in flag without applying it to the native node.
+							if (n.instance >= 0 && n.owner >= 0 && value.get_type() == Variant::BOOL) {
+								const StringName &property = snames[nprops[j].name];
+								const bool expected = bool(value);
+								const bool restore_unique = property == SNAME("unique_name_in_owner") &&
+										node->is_unique_name_in_owner() != expected;
+								CanvasItem *canvas = property == SNAME("visible") ? Object::cast_to<CanvasItem>(node) : nullptr;
+								const bool restore_visibility = canvas && canvas->is_visible() != expected;
+								if (restore_unique || restore_visibility) {
+									ScriptInstance *script_instance = node->get_script_instance();
+									ScriptLanguage *language = script_instance ? script_instance->get_language() : nullptr;
+									if (language && language->get_name() == "C#") {
+										if (restore_unique) {
+											node->set_unique_name_in_owner(expected);
+										} else {
+											canvas->set_visible(expected);
+										}
+										print_verbose(vformat("Hollow: restored '%s' on scene instance '%s'.", property, snames[n.name]));
+									}
 								}
 							}''')
     mono = engine / 'modules/mono'
+    callbacks = mono / 'mono_gd/gd_mono_cache.h'
+    for method in ('Set', 'Get'):
+        signature = f'using FuncCSharpInstanceBridge_{method} = '
+        replace(callbacks, signature + 'bool(', signature + 'uint8_t(')
+    instance = mono / 'csharp_script.cpp'
+    replace(instance, 'gchandle.get_intptr(), &p_name, &p_value);\n}\n\nbool CSharpInstance::get',
+            'gchandle.get_intptr(), &p_name, &p_value) == 1;\n}\n\nbool CSharpInstance::get')
+    replace(instance, '''	bool ret = GDMonoCache::managed_callbacks.CSharpInstanceBridge_Get(
+			gchandle.get_intptr(), &p_name, &ret_value);
+
+	if (ret) {''', '''	// The managed callback returns the byte-valued godot_bool enum.
+	const uint8_t result = GDMonoCache::managed_callbacks.CSharpInstanceBridge_Get(
+			gchandle.get_intptr(), &p_name, &ret_value);
+
+	if (result == 1) {
+		if (ret_value.get_type() == Variant::NIL) {
+			const Variant::Type native_type = ClassDB::get_property_type(owner->get_class_name(), p_name);
+			if (native_type != Variant::NIL && native_type != Variant::OBJECT) {
+				// Let Object::get read the typed native property.
+				return false;
+			}
+		}''')
     shutil.copyfile(ROOT / 'runtime_dotnet/host/hollow_dotnet_host.cpp', mono / 'mono_gd/hollow_dotnet_host.cpp')
     cpp = mono / 'mono_gd/gd_mono.cpp'
     replace(cpp, 'GDMono *GDMono::singleton = nullptr;', '''extern int hollow_dotnet_initialize(const char *, const char *, int, const char **, const char **, void **, unsigned int *);

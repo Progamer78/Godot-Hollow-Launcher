@@ -2,5 +2,5 @@
 
 [ext_resource type="Script" path="res://InstancePropertyProbe.cs" id="1"]
 
-[node name="InstancePropertyProbe" type="Node"]
+[node name="InstancePropertyProbe" type="Control"]
 script = ExtResource("1")

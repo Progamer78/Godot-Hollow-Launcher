@@ -1,16 +1,24 @@
 using Godot;
 
-public partial class InstancePropertyProbe : Node
+public partial class InstancePropertyProbe : Control
 {
     [Export] public int Marker { get; set; }
     public bool ReceivedUniqueNameSetting { get; private set; }
+    public bool ReceivedVisibilitySetting { get; private set; }
 
     public override bool _Set(StringName property, Variant value)
     {
-        if (property != Node.PropertyName.UniqueNameInOwner) return false;
-
         // Simulate the property dispatch claiming the setting without applying it.
-        ReceivedUniqueNameSetting = true;
-        return true;
+        if (property == Node.PropertyName.UniqueNameInOwner)
+        {
+            ReceivedUniqueNameSetting = true;
+            return true;
+        }
+        if (property == CanvasItem.PropertyName.Visible)
+        {
+            ReceivedVisibilitySetting = true;
+            return true;
+        }
+        return false;
     }
 }

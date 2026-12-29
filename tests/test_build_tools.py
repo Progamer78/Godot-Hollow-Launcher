@@ -542,7 +542,10 @@ class BuildToolsTests(unittest.TestCase):
         archive = ROOT / ".cache/source.zip"
         if not engine.is_dir() and not archive.is_file():
             self.skipTest("Official Godot 4 source unavailable")
-        names = ["modules/mono/mono_gd/gd_mono.cpp", "modules/mono/SCsub", "scene/resources/packed_scene.cpp"]
+        names = [
+            "modules/mono/mono_gd/gd_mono.cpp", "modules/mono/SCsub", "scene/resources/packed_scene.cpp",
+            "modules/mono/csharp_script.cpp", "modules/mono/mono_gd/gd_mono_cache.h",
+        ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name in names:
@@ -559,6 +562,9 @@ class BuildToolsTests(unittest.TestCase):
             self.assertIn('name.begins_with("data_" + assembly + "_")', gd_mono)
             self.assertIn("res://.godot/mono/publish", gd_mono)
             self.assertNotIn('OS::get_singleton()->has_feature("dotnet")', gd_mono)
+            self.assertIn("canvas->set_visible(expected);", (root / "engine" / names[2]).read_text())
+            self.assertIn("ClassDB::get_property_type(owner->get_class_name(), p_name)", (root / "engine" / names[3]).read_text())
+            self.assertIn("FuncCSharpInstanceBridge_Get = uint8_t(", (root / "engine" / names[4]).read_text())
 
 
 if __name__ == "__main__":

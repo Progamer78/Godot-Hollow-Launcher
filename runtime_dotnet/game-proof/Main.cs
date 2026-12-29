@@ -38,13 +38,27 @@ public partial class Main : Node2D
     {
         var named = GetNodeOrNull<InstancePropertyProbe>("%NamedInstance");
         var unnamed = GetNodeOrNull<InstancePropertyProbe>("UnnamedInstance");
-        instanceNamesReady = named is { ReceivedUniqueNameSetting: true, Marker: 17 } && named.Owner == this
-            && unnamed is { ReceivedUniqueNameSetting: false, Marker: 29 } && GetNodeOrNull("%UnnamedInstance") == null;
+        instanceNamesReady = named is { ReceivedUniqueNameSetting: true, ReceivedVisibilitySetting: true, Visible: false, Marker: 17 }
+            && named.Owner == this && unnamed is { ReceivedUniqueNameSetting: false, Visible: true, Marker: 29 }
+            && GetNodeOrNull("%UnnamedInstance") == null;
     }
 
     public override void _Ready()
     {
-        if (!instanceNamesReady) throw new Exception("The serialized scene instance name was unavailable in _EnterTree");
+        if (!instanceNamesReady) throw new Exception("The serialized scene instance flags were not applied before _EnterTree");
+        if (!DirAccess.GetFilesAt("res://reentry").Contains("Avatar.tscn"))
+            throw new Exception("Managed directory listing missed a file in the mounted game pack");
+        var control = GetNode<InstancePropertyProbe>("UnnamedInstance");
+        using (var movement = CreateTween())
+        {
+            var target = new Vector2(30, 10);
+            if (movement.TweenProperty(control, "global_position", target, 0.1) == null)
+                throw new Exception("A managed control's native position was unavailable to TweenProperty");
+            movement.CustomStep(0.2);
+            if (control.GlobalPosition != target)
+                throw new Exception("TweenProperty did not update the managed control's native position");
+            control.Position = Vector2.Zero;
+        }
         if (!StartupSettings.Passed) throw new Exception("Typed C# autoload did not initialize before the main scene");
         if (SteamInit() || SteamIsRunning() || SteamInitFlat(IntPtr.Zero) != 2 || SteamInitWithInterfaces(IntPtr.Zero, IntPtr.Zero) != 2)
             throw new Exception("Steam startup calls should report that the client is unavailable");
