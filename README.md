@@ -2,7 +2,7 @@
 
 I made Hollow because I wanted to play Godot games on my iPhone. Install the launcher once, then import your own games from Files. They run locally with the bundled Godot 3.6.3 and 4.7.2 engines.
 
-**[Download Hollow 0.9.1](https://github.com/Progamer78/Godot-Hollow-Launcher/releases/tag/v0.9.1)** · iOS 15 or later · Unsigned IPA
+**[Download Hollow 0.9.2](https://github.com/Progamer78/Godot-Hollow-Launcher/releases/tag/v0.9.2)** · iOS 15 or later · Unsigned IPA
 
 ## Install and play
 
@@ -28,13 +28,13 @@ I made Hollow because I wanted to play Godot games on my iPhone. Install the lau
 
 ## Compatibility
 
-Complete Godot exports are the best starting point. Required desktop or Android plugins, missing assets, protected packs, and engine differences can stop a game from launching. Compatible Godot 4 C# exports can use the bundled .NET runtime. This release bundles Spine 4.3.
+Complete Godot exports are the best starting point. Required desktop or Android plugins, missing assets, protected packs, and engine differences can stop a game from launching. Compatible Godot 4 C# exports can use the bundled .NET runtime. This release bundles Spine 4.2 and 4.3, plus FMOD 2.03.16.
 
 If a game fails to start, try **Safe Launch** from its game page. If it still fails, export a **Support Report** from the same page. Only import games you trust, since their scripts run inside the app’s sandbox.
 
 ## Build an IPA
 
-1. Open [Actions → Build native Godot Player](https://github.com/Progamer78/Godot-Hollow-Launcher/actions/workflows/ios-player.yml) and run the workflow on the branch or tag you want to build. The source for this release is [v0.9.1](https://github.com/Progamer78/Godot-Hollow-Launcher/tree/v0.9.1).
+1. Open [Actions → Build native Godot Player](https://github.com/Progamer78/Godot-Hollow-Launcher/actions/workflows/ios-player.yml) and run the workflow on the branch or tag you want to build. The source for this release is [v0.9.2](https://github.com/Progamer78/Godot-Hollow-Launcher/tree/v0.9.2).
 2. Pick the Spine version your games need. Keep **Reuse engine compiler outputs** on for normal builds.
 3. Download **GodotPlayer-build-and-tests** from the successful run. It contains `GodotPlayer-unsigned.ipa`.
 4. Sign the IPA and its embedded frameworks with your signing tool before installing.
