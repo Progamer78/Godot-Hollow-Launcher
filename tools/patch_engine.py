@@ -57,6 +57,9 @@ Vector<String> OS::get_cmdline_user_args()''')
         'env_apple_embedded.add_source_files(env_apple_embedded.drivers_sources, [source for source in Glob("*.mm") if source.name != "ArchiveSupport.mm"])\n'
         'env_archive = env_apple_embedded.Clone()\n'
         'env_archive.Append(CCFLAGS=["-fno-modules", "-fno-cxx-modules"])\n'
+        'import os\n'
+        'if os.getenv("HOLLOW_RAR_INCLUDE"):\n'
+        '    env_archive.Append(CPPDEFINES=["HOLLOW_RAR_ENABLED", "LIBARCHIVE_STATIC"], CPPPATH=[os.environ["HOLLOW_RAR_INCLUDE"]])\n'
         'env_archive.add_source_files(env_apple_embedded.drivers_sources, "ArchiveSupport.mm")')
     # Each Swift primary file is compiled with every other file in the module.
     # Upstream's builder only tracks the primary source, so cached consumers

@@ -22,6 +22,22 @@ try { MetadataFactoryInvoker.Invoke(Factory(typeof(FailingMetadata), "GetGodotMe
 catch (InvalidOperationException e) when (e.Message == "metadata failure") { }
 Console.WriteLine("HOLLOW_METADATA_TESTS_PASS: initialization isolation, branches, tokens, generics, mutable results and exceptions");
 
+ProjectStartupCompatibility.Prepare(typeof(GameMetadata).Assembly);
+var scheduler = Factory(typeof(ProjectStartupCompatibility).Assembly.GetType(
+    "Hollow.MetadataBridge.ModelCatalogStartup", throwOnError: true)!, "OrderByDependencies");
+Type[] sorted = [typeof(DependentModel), typeof(UnrelatedModel), typeof(RequiredModel)];
+scheduler.Invoke(null, [typeof(FixtureLookup), sorted]);
+Check(sorted.SequenceEqual(new[] { typeof(UnrelatedModel), typeof(RequiredModel), typeof(DependentModel) }),
+    "Startup scheduling preserves the existing order of eligible entries");
+scheduler.Invoke(null, [typeof(FixtureLookup), sorted]);
+Check(sorted[2] == typeof(DependentModel), "Startup scheduling is idempotent");
+Type[] cyclic = [typeof(FirstCycleModel), typeof(DependentModel), typeof(SecondCycleModel), typeof(RequiredModel)];
+var original = cyclic.ToArray();
+scheduler.Invoke(null, [typeof(FixtureLookup), cyclic]);
+Check(cyclic.SequenceEqual(original), "Keep the original catalog when there is a dependency cycle");
+Check(FixtureLookup.Calls == 0, "Dependency inspection must leave model initializers untouched");
+Console.WriteLine("HOLLOW_STARTUP_TESTS_PASS: dependency order, repeated startup, cycle handling and initializer isolation");
+
 [MethodImpl(MethodImplOptions.NoInlining)]
 static void InitializeNormally() => GameMetadata.InitializeNormally();
 
@@ -54,3 +70,14 @@ class FailingMetadata
 {
     public static object GetGodotMethodList() => throw new InvalidOperationException("metadata failure");
 }
+
+static class FixtureLookup
+{
+    public static int Calls;
+    public static void Register<T>() => Calls++;
+}
+class DependentModel { static DependentModel() => FixtureLookup.Register<RequiredModel>(); }
+class RequiredModel { }
+class UnrelatedModel { }
+class FirstCycleModel { static FirstCycleModel() => FixtureLookup.Register<SecondCycleModel>(); }
+class SecondCycleModel { static SecondCycleModel() => FixtureLookup.Register<FirstCycleModel>(); }

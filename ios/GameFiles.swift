@@ -18,12 +18,12 @@ enum GameFiles {
         return parts.count >= 2 && parts[0].hasPrefix("data_") && name.lowercased().hasSuffix(".dll") && !PackInfo.isWindowsSteamAPI(name)
     }
 
-    private static func isSteamCompanion(_ name: String, size: UInt64) -> Bool {
+    static func isSteamCompanion(_ name: String, size: UInt64) -> Bool {
         size >= 88 && PackInfo.isWindowsSteamAPI(name) &&
             !name.split(separator: "/").contains("__MACOSX")
     }
 
-    private static func removeInvalidSteamCompanion(at url: URL, name: String, size: UInt64) throws {
+    static func removeInvalidSteamCompanion(at url: URL, name: String, size: UInt64) throws {
         guard isSteamCompanion(name, size: size) else { return }
         // Keep Windows PE DLLs as data for games that check for the file beside
         // the executable. The managed runtime handles supported calls separately.

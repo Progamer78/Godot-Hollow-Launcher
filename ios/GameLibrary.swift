@@ -356,10 +356,10 @@ final class GameLibrary: ObservableObject {
             let result: Result<(PackInfo, String?, Data?, ImportReceipt), Error> = Result {
                 if let companion = companion, !companion.isFileURL || companion.pathExtension.lowercased() != "exe" { throw PackError.invalid("The companion must be the original EXE file.") }
                 let sourceIsFolder = try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-                if !sourceIsFolder && ["rar", "7z"].contains(source.pathExtension.lowercased()) {
+                if !sourceIsFolder && source.pathExtension.lowercased() == "7z" {
                     throw PackError.invalid("Extract this archive first. Import the folder with the game's EXE or PCK, or ZIP that folder.")
                 }
-                guard source.isFileURL, sourceIsFolder || PackageImport.extensions.contains(source.pathExtension.lowercased()) else { throw PackError.invalid("Choose a complete game folder, PCK, ZIP, APK, or embedded-PCK EXE.") }
+                guard source.isFileURL, sourceIsFolder || PackageImport.extensions.contains(source.pathExtension.lowercased()) else { throw PackError.invalid("Choose a complete game folder, PCK, ZIP, RAR, APK, or embedded-PCK EXE.") }
                 var coordinationError: NSError?
                 var copyError: Error?
                 var note: String?

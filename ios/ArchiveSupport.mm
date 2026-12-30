@@ -4,11 +4,58 @@
 #import "ArchiveSupport.h"
 #include "ArchiveCore.inc"
 #include "ExecutableCore.inc"
+#ifdef HOLLOW_RAR_ENABLED
+#include "RarCore.inc"
+#endif
 #import <CommonCrypto/CommonCryptor.h>
 #import <CommonCrypto/CommonDigest.h>
 static void archive_error(NSError **error, const std::string &message) {
     if (error) *error = [NSError errorWithDomain:@"GodotPlayer.Archive" code:1 userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithUTF8String:message.c_str()] ?: @"Archive error"}];
 }
+@implementation GPRar
++ (NSArray<NSDictionary *> *)entriesAtPath:(NSString *)path progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError **)error {
+#ifdef HOLLOW_RAR_ENABLED
+    std::vector<PlayerRar::Entry> entries;
+    std::string message;
+    if (!PlayerRar::list(path.fileSystemRepresentation, entries, progress, message)) {
+        archive_error(error, message);
+        return nil;
+    }
+    NSMutableArray *result = [NSMutableArray arrayWithCapacity:entries.size()];
+    for (const auto &entry : entries) {
+        NSString *name = [[NSString alloc] initWithBytes:entry.name.data() length:entry.name.size() encoding:NSUTF8StringEncoding];
+        if (!name) {
+            archive_error(error, "RAR file paths must use UTF-8.");
+            return nil;
+        }
+        [result addObject:@{@"name": name, @"size": @(entry.size)}];
+    }
+    return result;
+#else
+    archive_error(error, "RAR import is unavailable in this build.");
+    return nil;
+#endif
+}
++ (BOOL)extractPath:(NSString *)path names:(NSArray<NSString *> *)names destinations:(NSArray<NSString *> *)destinations sizes:(NSArray<NSNumber *> *)sizes progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError **)error {
+#ifdef HOLLOW_RAR_ENABLED
+    std::unordered_map<std::string, PlayerRar::Destination> plan;
+    if (names.count != destinations.count || names.count != sizes.count) {
+        archive_error(error, "Invalid RAR import plan.");
+        return NO;
+    }
+    for (NSUInteger i = 0; i < names.count; ++i) {
+        plan.emplace(names[i].UTF8String, PlayerRar::Destination{destinations[i].fileSystemRepresentation, sizes[i].unsignedLongLongValue});
+    }
+    std::string message;
+    if (PlayerRar::extract(path.fileSystemRepresentation, std::move(plan), progress, message)) return YES;
+    archive_error(error, message);
+#else
+    archive_error(error, "RAR import is unavailable in this build.");
+#endif
+    return NO;
+}
+@end
+
 @implementation GPArchive
 + (NSArray<NSData *> *)candidateKeys:(NSString *)path error:(NSError **)error {
     FILE *file=std::fopen(path.fileSystemRepresentation,"rb");

@@ -7,7 +7,7 @@ I made Hollow because I wanted to play Godot games on my iPhone. Install the lau
 ## Install and play
 
 1. Download the IPA from [Releases](https://github.com/Progamer78/Godot-Hollow-Launcher/releases) and install it with your signing or sideloading setup. Keep the same app identity when updating so iOS keeps your library and saves.
-2. In Hollow, tap **Import** and pick a PCK, ZIP, Godot APK, or game folder. EXE imports read the Godot pack embedded in the file. Extract RAR and 7z archives before importing.
+2. In Hollow, tap **Import** and pick a PCK, ZIP, RAR, Godot APK, or game folder. EXE imports read the Godot pack embedded in the file. Extract 7z, split or password-protected RAR, and older solid RAR4 archives before importing.
 3. Open the game page and tap **Play Game**. If the game came with separate maps, assets, or data folders, check **Game Files & Companion Folders**.
 4. Tap **⋯** in a game for controls, mouse, keyboard, Screen Fit, and Game Tools. You can drag the button out of the way. To switch games, close Hollow from the app switcher and reopen it.
 

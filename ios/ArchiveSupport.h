@@ -11,4 +11,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)extractPath:(NSString *)path entry:(NSString *)entry destination:(NSString *)destination limit:(uint64_t)limit position:(uint64_t)position index:(uint64_t)index begin:(uint64_t)begin end:(uint64_t)end progress:(BOOL (^)(uint64_t completed, uint64_t total))progress error:(NSError * _Nullable * _Nullable)error NS_SWIFT_NAME(extractRange(_:entry:destination:limit:position:index:begin:end:progress:));
 + (BOOL)createPath:(NSString *)path files:(NSArray<NSString *> *)files names:(NSArray<NSString *> *)names error:(NSError * _Nullable * _Nullable)error NS_SWIFT_NAME(create(_:files:names:));
 @end
+
+@interface GPRar : NSObject
++ (nullable NSArray<NSDictionary *> *)entriesAtPath:(NSString *)path progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError * _Nullable * _Nullable)error NS_SWIFT_NAME(entries(at:progress:));
++ (BOOL)extractPath:(NSString *)path names:(NSArray<NSString *> *)names destinations:(NSArray<NSString *> *)destinations sizes:(NSArray<NSNumber *> *)sizes progress:(BOOL (^)(uint64_t, uint64_t))progress error:(NSError * _Nullable * _Nullable)error NS_SWIFT_NAME(extract(_:names:destinations:sizes:progress:));
+@end
 NS_ASSUME_NONNULL_END

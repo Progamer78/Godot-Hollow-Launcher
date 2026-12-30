@@ -29,12 +29,55 @@ def patch_navigation(engine):
     print("Godot 3 navigation archive: Recast/RVO2 objects appended once.")
 
 
+def patch_texture_imports(engine):
+    importer = engine / "core/io/resource_importer.cpp"
+    replace(importer, "\tbool path_found = false; //first match must have priority",
+            """\tbool path_found = false; //first match must have priority
+#ifdef IPHONE_ENABLED
+	String desktop_texture;
+	auto use_desktop_texture = [&]() {
+		if (r_path_and_type.path.empty() && r_path_and_type.type == "StreamTexture") {
+			r_path_and_type.path = desktop_texture;
+		}
+	};
+#endif""")
+    replace(importer, "\t\tif (err == ERR_FILE_EOF) {\n\t\t\tmemdelete(f);\n\t\t\treturn OK;",
+            """		if (err == ERR_FILE_EOF) {
+#ifdef IPHONE_ENABLED
+			use_desktop_texture();
+#endif
+			memdelete(f);
+			return OK;""")
+    replace(importer, """				if (OS::get_singleton()->has_feature(feature)) {
+					r_path_and_type.path = value;""", """				String candidate = value;
+#ifdef IPHONE_ENABLED
+				if (candidate.ends_with(".stex")) {
+					if (!FileAccess::exists(candidate)) {
+						continue; // Desktop exports can list variants absent from the pack.
+					}
+					if (feature == "s3tc" && candidate.ends_with(".s3tc.stex")) {
+						desktop_texture = candidate; // The GLES upload path decompresses unsupported S3TC.
+					}
+				}
+#endif
+				if (OS::get_singleton()->has_feature(feature)) {
+					r_path_and_type.path = candidate;""")
+    replace(importer, "\tmemdelete(f);\n\n\tif (r_path_and_type.path == String()",
+            """	memdelete(f);
+#ifdef IPHONE_ENABLED
+	use_desktop_texture();
+#endif
+
+	if (r_path_and_type.path == String()""")
+
+
 def patch(engine):
     ios = engine / "platform/iphone"
     marker = ios / "player3-patch.json"
     if marker.exists():
         raise RuntimeError("Use a clean Godot 3.6.3 source tree.")
     patch_navigation(engine)
+    patch_texture_imports(engine)
     shutil.copytree(ROOT / "runtime_shared/player_tools", engine / "modules/player_tools")
     # Runtime registration of Objective-C classes/protocols is process-wide,
     # regardless of Mach-O symbol visibility. Prefix every engine-owned name.

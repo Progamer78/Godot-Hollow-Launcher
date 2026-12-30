@@ -214,12 +214,13 @@ class BuildToolsTests(unittest.TestCase):
         archive = ROOT / ".cache/godot3-source.zip"
         if not (engine / "platform/iphone/SCsub").is_file() and not archive.is_file():
             self.skipTest("Official Godot 3 sources unavailable")
+        core_paths = ("core/io/file_access_pack.cpp", "core/io/resource_importer.cpp", "core/variant_call.cpp")
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
             if (engine / "platform/iphone/SCsub").is_file():
                 for folder in ["platform/iphone", "drivers", "modules"]:
                     shutil.copytree(engine / folder, target / folder)
-                for core_rel in ["core/io/file_access_pack.cpp", "core/variant_call.cpp"]:
+                for core_rel in core_paths:
                     core_dst = target / core_rel
                     core_dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(engine / core_rel, core_dst)
@@ -227,12 +228,16 @@ class BuildToolsTests(unittest.TestCase):
                 with zipfile.ZipFile(archive) as z:
                     for name in z.namelist():
                         relative = name.removeprefix("godot-3.6.3-stable/")
-                        if (relative.startswith(("platform/iphone/", "drivers/", "modules/")) or relative in ("core/io/file_access_pack.cpp", "core/variant_call.cpp")) and not name.endswith("/"):
+                        if (relative.startswith(("platform/iphone/", "drivers/", "modules/")) or relative in core_paths) and not name.endswith("/"):
                             destination = target / relative
                             destination.parent.mkdir(parents=True, exist_ok=True)
                             destination.write_bytes(z.read(name))
             tool = module("patch_godot3")
             metadata = tool.patch(target)
+            importer = (target / "core/io/resource_importer.cpp").read_text()
+            self.assertIn('feature == "s3tc" && candidate.ends_with(".s3tc.stex")', importer)
+            self.assertIn("!FileAccess::exists(candidate)", importer)
+            self.assertEqual(importer.count("use_desktop_texture();"), 2)
             self.assertIn("!(ver_major == 3 && ver_minor == 7)", (target / "core/io/file_access_pack.cpp").read_text())
             self.assertNotIn("#ifdef DEBUG_ENABLED\n\t\tif (!E) {\n\t\t\tr_error.error = Variant::CallError::CALL_ERROR_INVALID_METHOD;", (target / "core/variant_call.cpp").read_text())
             self.assertIn("CALL_ERROR_INVALID_METHOD || err.error == Variant::CallError::CALL_ERROR_INSTANCE_IS_NULL", (target / "modules/gdscript/gdscript_function.cpp").read_text())

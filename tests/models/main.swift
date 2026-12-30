@@ -266,6 +266,40 @@ do {
 }
 print("Native archives, APK assets, embedded PCKs, save backup/restore/transfer/retention and analog/control presets passed")
 
+if CommandLine.arguments.contains("--rar") {
+    let fs = FileManager.default
+    let source = URL(fileURLWithPath: "build/archive-tests")
+    let root = fs.temporaryDirectory.appendingPathComponent("hollow-rar-test-\(UUID().uuidString)")
+    try fs.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fs.removeItem(at: root) }
+    let original = try Data(contentsOf: URL(fileURLWithPath: "build/proof/movement.pck"))
+    for name in ["standalone-rar4", "embedded-rar5"] {
+        let archive = source.appendingPathComponent(name + ".rar")
+        let pack = root.appendingPathComponent(name + ".pck")
+        var selected = ""
+        let note = try PackageImport.prepare(archive, destination: pack, selected: { selected = $0 })
+        let prepared = try PackageImport.inspectPrepared(pack, source: archive, note: note)
+        let extracted = try Data(contentsOf: pack)
+        let companions = GameFiles.staging(for: pack)
+        let map = try Data(contentsOf: companions.appendingPathComponent("Maps/level.txt"))
+        require(prepared.pack.major == 4 && extracted == original, "RAR imports preserve the game pack")
+        require(selected == (name == "standalone-rar4" ? "Game/Main.pck" : "Game/Main.exe"), "RAR receipts identify the main file")
+        require(map == Data("companion".utf8), "RAR imports preserve companion paths and bytes")
+        require(!fs.fileExists(atPath: companions.appendingPathComponent("ignored.exe").path) &&
+                !fs.fileExists(atPath: companions.appendingPathComponent("ignored.so").path), "Ignore native executable companions")
+    }
+    let unsafe = source.appendingPathComponent("unsafe-rar5.rar")
+    let pack = root.appendingPathComponent("unsafe.pck")
+    do {
+        _ = try PackageImport.prepare(unsafe, destination: pack)
+        require(false, "Reject RAR traversal paths")
+    } catch let error as PackError {
+        require(error.localizedDescription.contains("Unsafe RAR file path"), "Report RAR traversal before writing files")
+    }
+    require(!fs.fileExists(atPath: pack.path), "Unsafe RARs must not write a staged pack")
+    print("RAR4 standalone pack, RAR5 embedded pack, companion files and unsafe path rejection passed")
+}
+
 do {
     let incoming = temporary.appendingPathComponent("incoming-assets")
     let content = temporary.appendingPathComponent("game-assets")

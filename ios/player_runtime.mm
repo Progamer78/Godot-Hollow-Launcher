@@ -21,6 +21,9 @@
 #include "core/string/print_string.h"
 #include "modules/modules_enabled.gen.h"
 #include "modules/player_tools/player_tools.h"
+#ifdef MODULE_MONO_ENABLED
+#include "ProjectLaunchProfiles.h"
+#endif
 #ifdef MODULE_SPINE_GODOT_ENABLED
 #include "modules/spine_godot/spine-cpp/include/spine/Version.h"
 #endif
@@ -202,10 +205,14 @@ static bool change_hold(NSMutableDictionary *holds, id key, BOOL pressed) {
         game_args.push_back(String::utf8(argument.UTF8String));
     }
 #ifdef MODULE_MONO_ENABLED
-    if (game_args.is_empty() && String(GLOBAL_GET("application/config/name")) == "Slay the Spire 2" &&
-        ProjectSettings::get_singleton()->has_setting("dotnet/project/assembly_name") &&
-        String(GLOBAL_GET("dotnet/project/assembly_name")) == "sts2") {
-        game_args.push_back("--force-steam=off");
+    if (ProjectSettings::get_singleton()->has_setting("dotnet/project/assembly_name")) {
+        const CharString project = String(GLOBAL_GET("application/config/name")).utf8();
+        const CharString assembly = String(GLOBAL_GET("dotnet/project/assembly_name")).utf8();
+        for (const char *argument : Hollow::default_launch_arguments(
+                 {project.get_data(), size_t(project.length())},
+                 {assembly.get_data(), size_t(assembly.length())}, !game_args.is_empty())) {
+            game_args.push_back(String::utf8(argument));
+        }
     }
 #endif
     if (!game_args.is_empty()) {

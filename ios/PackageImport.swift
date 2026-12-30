@@ -18,7 +18,7 @@ struct PreparedGame {
 }
 
 enum PackageImport {
-    static let extensions = ["pck", "zip", "apk", "exe"]
+    static let extensions = ["pck", "zip", "rar", "apk", "exe"]
     static func entries(_ url: URL) throws -> [ArchiveEntry] {
         try GPArchive.entries(at: url.path).map { value in
             guard let name = value["name"] as? String, let size = value["size"] as? NSNumber else { throw PackError.invalid("Malformed archive entry.") }
@@ -128,8 +128,9 @@ enum PackageImport {
             selected?("Android assets in " + source.lastPathComponent)
             let libraries = files.filter { $0.name.hasPrefix("lib/") && $0.name.hasSuffix(".so") && !$0.name.contains("libgodot") }.prefix(8).map(\.name)
             return "Original APK asset bytes wrapped in a standalone PCK. Header records the inferred engine family; exact original engine version is unknown. Android plugins and platform-specific textures may prevent execution." + (libraries.isEmpty ? "" : " Ignored Android libraries: \(libraries.joined(separator: ", ")).")
-        case "rar", "7z": throw PackError.invalid("Extract this archive first, then select the folder containing the game's PCK or EXE, or ZIP that folder.")
-        default: throw PackError.invalid("Choose a PCK, ZIP, Godot APK, or executable containing an embedded PCK.")
+        case "rar": return try RarImport.prepare(source, destination: destination, progress: progress, selected: selected, transfer: transfer)
+        case "7z": throw PackError.invalid("Extract this archive first, then select the folder containing the game's PCK or EXE, or ZIP that folder.")
+        default: throw PackError.invalid("Choose a PCK, ZIP, RAR, Godot APK, or executable containing an embedded PCK.")
         }
     }
     static func stubURL(for pack: URL) -> URL { pack.appendingPathExtension("stub") }
@@ -309,7 +310,7 @@ enum PackageImport {
                   "Original embedded PCK extracted from the EXE."
     }
 
-    private static func embedded(_ source: URL, destination: URL, stub: URL? = nil, transfer: ImportTransfer? = nil) throws -> Bool {
+    static func embedded(_ source: URL, destination: URL, stub: URL? = nil, transfer: ImportTransfer? = nil) throws -> Bool {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
         let length = try input.seekToEnd()
         guard length >= 16 else { throw PackError.invalid("No embedded PCK footer found.") }

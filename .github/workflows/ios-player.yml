@@ -148,18 +148,43 @@ jobs:
           persist-credentials: false
       - name: Export and execute two independent PCKs
         run: python3 tools/desktop_proof.py "$(command -v godot)"
+      - name: Checkout RAR decoder
+        uses: actions/checkout@v4
+        with:
+          repository: libarchive/libarchive
+          ref: 68acf70c1fb6e490e45bbd0c29590945c29a069d # 3.8.12
+          path: .cache/libarchive
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: rar_cache
+        with:
+          path: |
+            build/rar-mac/libarchive/libarchive.a
+            build/rar-ios/libarchive/libarchive.a
+          key: ${{ runner.os }}-${{ runner.arch }}-hollow-rar-3.8.12-${{ steps.toolchain.outputs.fingerprint }}-${{ hashFiles('tools/build_rar.py') }}
+      - name: Build static RAR decoder
+        if: steps.rar_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 tools/build_rar.py .cache/libarchive build/rar-mac
+          python3 tools/build_rar.py .cache/libarchive build/rar-ios --ios
+      - name: Set RAR header path
+        run: |
+          echo "HOLLOW_RAR_INCLUDE=$GITHUB_WORKSPACE/.cache/libarchive/libarchive" >> "$GITHUB_ENV"
       - name: Test native pack inspector
         run: |
           set -o pipefail
+          xcrun clang++ -std=c++17 -I ios tests/launch_profiles.cpp -o build/launch-profile-tests
+          build/launch-profile-tests
           swiftc -swift-version 5 ios/PCKInspector.swift tests/pck/main.swift -o build/pck-tests
           build/pck-tests build/proof/movement.pck build/proof/counter.pck build/godot3-proof/godot3.pck
           swiftc -swift-version 5 tests/input-ui/LifetimeAudit.swift tests/objc-lifetime/main.swift -o build/objc-lifetime-tests
           build/objc-lifetime-tests
-          python3 tools/build_archive_support.py .cache/godot-source build/archive-tests
+          python3 tools/build_archive_support.py .cache/godot-source build/archive-tests --rar-headers "$HOLLOW_RAR_INCLUDE"
           python3 tools/package_fixtures.py
+          python3 tests/rar_fixtures.py
           godot --headless --path bootstrap --script ../tests/encrypted4.gd -- "$PWD/build/archive-tests"
-          swiftc -swift-version 5 -import-objc-header ios/ArchiveSupport.h ios/PCKInspector.swift ios/ControllerProfile.swift ios/ControlProfile.swift ios/LibraryQuery.swift ios/ToolModels.swift ios/GameToolsState.swift ios/GameFiles.swift ios/GameMods.swift ios/PackageImport.swift ios/ExecutableImport.swift ios/SaveVault.swift ios/GameLibrary.swift ios/LibraryArchive.swift tests/models/main.swift -L build/archive-tests -lplayer_archive -Xlinker -lc++ -lz -o build/model-tests
-          build/model-tests
+          swiftc -swift-version 5 -import-objc-header ios/ArchiveSupport.h ios/PCKInspector.swift ios/ControllerProfile.swift ios/ControlProfile.swift ios/LibraryQuery.swift ios/ToolModels.swift ios/GameToolsState.swift ios/GameFiles.swift ios/GameMods.swift ios/PackageImport.swift ios/RarImport.swift ios/ExecutableImport.swift ios/SaveVault.swift ios/GameLibrary.swift ios/LibraryArchive.swift tests/models/main.swift -L build/archive-tests -lplayer_archive build/rar-mac/libarchive/libarchive.a -Xlinker -lc++ -liconv -lz -o build/model-tests
+          build/model-tests --rar
           godot --headless --main-pack build/archive-tests/imported-apk.pck -- --player-proof 2>&1 | tee build/apk-proof.log
           python3 -c "from pathlib import Path; text=Path('build/apk-proof.log').read_text(); assert 'PLAYER_PROOF movement PASS' in text and not any(message in text for message in ['SCRIPT ERROR', 'Failed to load', 'Error opening', 'Couldn\x27t load project']), text"
           python3 -m unittest discover -s tests -v
@@ -406,6 +431,7 @@ jobs:
         run: |
           set -o pipefail
           python3 tools/check_ios_archive_link.py .cache/godot-source build/ios-archive-link \
+            --rar-headers "$HOLLOW_RAR_INCLUDE" --rar-library build/rar-ios/libarchive/libarchive.a \
             2>&1 | tee build/ios-archive-link.log
       - name: Verify graphics, saves, keyboard and controls on one iPhone simulator
         if: ${{ !inputs.preflight_only && !inputs.faster_test_ipa }}
@@ -475,7 +501,8 @@ jobs:
           elif [ "$SPINE_RUNTIME" != 'none' ]; then
             spine_notice=(--spine-license build/SPINE-RUNTIMES-LICENSE.txt)
           fi
-          python3 tools/prepare_xcode.py build/ios .cache/godot-source/bin/libgodot.ios.template_release.arm64.a "${spine_notice[@]}" --compatibility-license build/COMPATIBILITY-LICENSES.txt --spine-version "$SPINE_RUNTIME"
+          xcrun libtool -static -o build/libgodot-with-rar.a .cache/godot-source/bin/libgodot.ios.template_release.arm64.a build/rar-ios/libarchive/libarchive.a
+          python3 tools/prepare_xcode.py build/ios build/libgodot-with-rar.a "${spine_notice[@]}" --compatibility-license build/COMPATIBILITY-LICENSES.txt --spine-version "$SPINE_RUNTIME"
           python3 tools/install_dotnet_runtime.py prepare build/ios build/dotnet-runtime/stage.json
           python3 tools/prepare_fmod.py prepare build/ios build/fmod-runtime/stage.json
       - name: Build Xcode archive (unsigned)
@@ -501,6 +528,9 @@ jobs:
             python3 tools/prepare_spine_extensions.py install build/package/Payload build/spine-extensions
           fi
           python3 tools/install_dotnet_runtime.py install build/package/Payload build/dotnet-runtime/stage.json
+          for app in build/package/Payload/*.app; do
+            cp .cache/libarchive/COPYING "$app/LIBARCHIVE-LICENSE.txt"
+          done
           cd build/package
           zip -qr ../GodotPlayer-unsigned.ipa Payload
           cd ../..

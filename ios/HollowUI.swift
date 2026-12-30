@@ -192,7 +192,7 @@ struct HollowHelp: View {
                 }
                 Section(header: Text("Getting started")) {
                     Button("Open Welcome Guide") { gettingStarted = true }
-                    tip("1. Bring a game", "Use Import Game to choose a complete PCK, ZIP, Godot APK or an EXE containing game data. Downloads must finish in Files before importing.", icon: "square.and.arrow.down")
+                    tip("1. Bring a game", "Use Import Game to choose a complete PCK, ZIP, RAR, Godot APK or an EXE containing game data. Downloads must finish in Files before importing.", icon: "square.and.arrow.down")
                     tip("2. Make it yours", "Open a game to choose controls, orientation and controller bindings. These settings save separately for every game.", icon: "slider.horizontal.3")
                     tip("3. Play", "Tap Play. During a game, the small ⋯ button opens controls, keyboard, mouse and game tools. Drag it out of the way.", icon: "play.fill")
                 }
